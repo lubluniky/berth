@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 908 622" width="908" height="622" role="img" aria-labelledby="t">
+<title id="t">berth run sends the project site to the server fox, npm installs and tests there, and berth status shows the run</title>
+<rect x=".5" y=".5" width="907" height="621" rx="6" fill="#fbfdfc" stroke="#b4c4bd"/>
+<path d="M1 31.5H907" stroke="#b4c4bd"/>
+<circle cx="20" cy="16" r="5" fill="none" stroke="#b4c4bd" stroke-width="1.5"/>
+<circle cx="38" cy="16" r="5" fill="none" stroke="#b4c4bd" stroke-width="1.5"/>
+<circle cx="56" cy="16" r="5" fill="none" stroke="#b4c4bd" stroke-width="1.5"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" font-size="14" xml:space="preserve">
+<text x="20.0" y="54" fill="#7452d8" textLength="8.4">$</text><text x="36.9" y="54" fill="#10201c" textLength="455.2" font-weight="600">berth run --as docs-check -- &#x27;npm install &amp;&amp; npm test&#x27;</text>
+<text x="20.0" y="74" fill="#50665f" textLength="337.2">berth: site: 4 files, 1 KB (1 KB packed)</text>
+<text x="20.0" y="94" fill="#50665f" textLength="851.4">berth: fox-km2ggd: 2 cores, 4.0 GB memory, 10 GB for files, on disk: there is no memory left for them</text>
+<text x="20.0" y="114" fill="#50665f" textLength="210.8">berth: sent 1 KB in 400ms</text>
+<text x="20.0" y="134" fill="#50665f" textLength="8.4">…</text>
+<text x="20.0" y="154" fill="#10201c" textLength="404.6">added 1 package, and audited 2 packages in 405ms</text>
+<text x="20.0" y="194" fill="#10201c" textLength="193.9">found 0 vulnerabilities</text>
+<text x="20.0" y="214" fill="#50665f" textLength="8.4">…</text>
+<text x="20.0" y="234" fill="#10201c" textLength="143.3">&gt; site@1.0.0 test</text>
+<text x="20.0" y="254" fill="#10201c" textLength="109.6">&gt; node --test</text>
+<text x="20.0" y="294" fill="#4f8a14" textLength="252.9">✔ adds two numbers (0.34586ms)</text>
+<text x="20.0" y="314" fill="#10201c" textLength="75.9">ℹ tests 1</text>
+<text x="20.0" y="334" fill="#50665f" textLength="8.4">…</text>
+<text x="20.0" y="354" fill="#10201c" textLength="67.4">ℹ pass 1</text>
+<text x="20.0" y="374" fill="#10201c" textLength="67.4">ℹ fail 0</text>
+<text x="20.0" y="394" fill="#50665f" textLength="8.4">…</text>
+<text x="20.0" y="414" fill="#50665f" textLength="590.1">berth: fox-km2ggd: exit 0 in 600ms, 0 s of CPU, peak 53.0 MB of 4.0 GB</text>
+<text x="20.0" y="454" fill="#7452d8" textLength="8.4">$</text><text x="36.9" y="454" fill="#10201c" textLength="101.2" font-weight="600">berth status</text>
+<text x="20.0" y="474" fill="#50665f" textLength="59.0">MACHINE</text>
+<text x="95.9" y="474" fill="#50665f" textLength="42.1">STATE</text>
+<text x="163.3" y="474" fill="#50665f" textLength="84.3">CORES FREE</text>
+<text x="323.5" y="474" fill="#50665f" textLength="92.7">MEMORY FREE</text>
+<text x="466.8" y="474" fill="#50665f" textLength="75.9">DISK FREE</text>
+<text x="584.8" y="474" fill="#50665f" textLength="33.7">LOAD</text>
+<text x="20.0" y="494" fill="#10201c" textLength="25.3">fox</text>
+<text x="95.9" y="494" fill="#10201c" textLength="50.6">online</text>
+<text x="163.3" y="494" fill="#10201c" textLength="50.6">7 of 7</text>
+<text x="323.5" y="494" fill="#10201c" textLength="126.4">13.6 of 13.6 GB</text>
+<text x="466.8" y="494" fill="#10201c" textLength="92.7">48 of 48 GB</text>
+<text x="584.8" y="494" fill="#10201c" textLength="67.4">2.2 of 8</text>
+<text x="20.0" y="514" fill="#10201c" textLength="50.6">laptop</text>
+<text x="95.9" y="514" fill="#10201c" textLength="50.6">online</text>
+<text x="163.3" y="514" fill="#10201c" textLength="143.3">only starts tasks</text>
+<text x="323.5" y="514" fill="#10201c" textLength="92.7">10 of 24 GB</text>
+<text x="466.8" y="514" fill="#10201c" textLength="101.2">49 of 460 GB</text>
+<text x="584.8" y="514" fill="#10201c" textLength="75.9">5.0 of 10</text>
+<text x="20.0" y="554" fill="#50665f" textLength="33.7">DONE</text>
+<text x="129.6" y="554" fill="#50665f" textLength="50.6">RESULT</text>
+<text x="197.0" y="554" fill="#50665f" textLength="33.7">CODE</text>
+<text x="247.6" y="554" fill="#50665f" textLength="25.3">WHO</text>
+<text x="407.8" y="554" fill="#50665f" textLength="59.0">PROJECT</text>
+<text x="483.6" y="554" fill="#50665f" textLength="33.7">TOOK</text>
+<text x="542.7" y="554" fill="#50665f" textLength="33.7">PEAK</text>
+<text x="610.1" y="554" fill="#50665f" textLength="42.1">ENDED</text>
+<text x="686.0" y="554" fill="#50665f" textLength="59.0">COMMAND</text>
+<text x="20.0" y="574" fill="#10201c" textLength="84.3">fox-km2ggd</text>
+<text x="129.6" y="574" fill="#4f8a14" textLength="16.9">ok</text>
+<text x="197.0" y="574" fill="#10201c" textLength="8.4">0</text>
+<text x="247.6" y="574" fill="#10201c" textLength="143.3">docs-check@laptop</text>
+<text x="407.8" y="574" fill="#10201c" textLength="33.7">site</text>
+<text x="483.6" y="574" fill="#10201c" textLength="42.1">600ms</text>
+<text x="542.7" y="574" fill="#10201c" textLength="42.1">53 MB</text>
+<text x="610.1" y="574" fill="#10201c" textLength="50.6">2s ago</text>
+<text x="686.0" y="574" fill="#10201c" textLength="193.9">npm install &amp;&amp; npm test</text>
+<text x="20.0" y="594" fill="#10201c" textLength="84.3">fox-8m4t1c</text>
+<text x="129.6" y="594" fill="#4f8a14" textLength="16.9">ok</text>
+<text x="197.0" y="594" fill="#10201c" textLength="8.4">0</text>
+<text x="247.6" y="594" fill="#10201c" textLength="118.0">self-test@root</text>
+<text x="407.8" y="594" fill="#10201c" textLength="42.1">berth</text>
+<text x="483.6" y="594" fill="#10201c" textLength="33.7">5.4s</text>
+<text x="542.7" y="594" fill="#10201c" textLength="50.6">178 MB</text>
+<text x="610.1" y="594" fill="#10201c" textLength="59.0">16s ago</text>
+<text x="686.0" y="594" fill="#10201c" textLength="202.3">set -e; test &quot;$(nproc)&quot;…</text>
+</g>
+</svg>

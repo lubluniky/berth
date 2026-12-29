@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 743" width="380" height="743" role="img" aria-labelledby="t d">
+<title id="t">What is shared and what is not</title>
+<desc id="d">Each task has files, a memory limit and processes of its own, kept apart from other tasks but not from your other machines. Tasks of one project share a package cache. All tasks share the cores, the base image and, without seeing it, the store of file pieces.</desc>
+<rect width="380" height="743" rx="6" fill="#fbfdfc"/>
+<text x="16" y="32" font-size="17" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">Own to each task</text>
+<rect x="16.0" y="44" width="168.0" height="176" rx="3" fill="#e9f0ed" stroke="#7452d8" stroke-width="1.5"/>
+<text x="28.0" y="68" font-size="15" fill="#7452d8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" font-weight="600">atlas-tests</text>
+<text x="28.0" y="94" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">files, in memory</text>
+<text x="28.0" y="116" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">or on disk</text>
+<text x="28.0" y="138" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">its memory limit,</text>
+<text x="28.0" y="160" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">no swap</text>
+<text x="28.0" y="182" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">its processes</text>
+<text x="28.0" y="204" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">cannot reach others</text>
+<rect x="196.0" y="44" width="168.0" height="176" rx="3" fill="#e9f0ed" stroke="#0b7fc0" stroke-width="1.5"/>
+<text x="208.0" y="68" font-size="15" fill="#0b7fc0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" font-weight="600">docs-check</text>
+<text x="208.0" y="94" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">files, in memory</text>
+<text x="208.0" y="116" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">or on disk</text>
+<text x="208.0" y="138" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">its memory limit,</text>
+<text x="208.0" y="160" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">no swap</text>
+<text x="208.0" y="182" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">its processes</text>
+<text x="208.0" y="204" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">cannot reach others</text>
+<text x="16" y="246" font-size="14" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Kept apart from other tasks, but not from</text>
+<text x="16" y="264" font-size="14" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">your other Macs: they see it all.</text>
+<text x="16" y="292" font-size="17" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">Shared inside one project</text>
+<rect x="16.0" y="304" width="168.0" height="58" rx="3" fill="#e9f0ed" stroke="#7452d8" stroke-width="1"/>
+<text x="28.0" y="328" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">package cache</text>
+<text x="28.0" y="349" font-size="14" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">atlas, on disk</text>
+<rect x="196.0" y="304" width="168.0" height="58" rx="3" fill="#e9f0ed" stroke="#0b7fc0" stroke-width="1"/>
+<text x="208.0" y="328" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">package cache</text>
+<text x="208.0" y="349" font-size="14" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">site, on disk</text>
+<text x="16" y="382" font-size="14" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">--no-cache: this task gets an empty one</text>
+<text x="16" y="412" font-size="17" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">Shared by the whole server</text>
+<rect x="16" y="424" width="348" height="76" rx="3" fill="#e9f0ed" stroke="#b4c4bd" stroke-width="1"/>
+<text x="28" y="447" font-size="15" fill="#c9690b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" font-weight="600">cores</text>
+<text x="28" y="468" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Two or three tasks may be on one.</text>
+<text x="28" y="487" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">--own-cores: nobody else is on them</text>
+<rect x="16" y="506" width="348" height="76" rx="3" fill="#e9f0ed" stroke="#b4c4bd" stroke-width="1"/>
+<text x="28" y="529" font-size="15" fill="#c9690b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" font-weight="600">memory</text>
+<text x="28" y="550" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">The limits together can be more than</text>
+<text x="28" y="569" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">there is. If it runs out, one is stopped.</text>
+<rect x="16" y="588" width="348" height="76" rx="3" fill="#e9f0ed" stroke="#b4c4bd" stroke-width="1"/>
+<text x="28" y="611" font-size="15" fill="#c9690b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" font-weight="600">pieces of files</text>
+<text x="28" y="632" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Kept on disk so that they travel once.</text>
+<text x="28" y="651" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">No task can see or change them.</text>
+<rect x="16" y="670" width="348" height="57" rx="3" fill="#e9f0ed" stroke="#b4c4bd" stroke-width="1"/>
+<text x="28" y="693" font-size="15" fill="#c9690b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" font-weight="600">base image</text>
+<text x="28" y="714" font-size="15" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">On disk, read-only for every task.</text>
+</svg>

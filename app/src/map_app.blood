@@ -1,0 +1,249 @@
+/// What the owner does to the map: moves it, scales it, drags nodes, clicks. The view sends its
+/// own size with every message, because what is under the pointer depends on it.
+namespace berthapp
+
+@derive(Copy, Eq)
+pub enum Look { Overview, Map }
+
+/// What a click means.
+@derive(Eq)
+pub enum Target {
+    Nothing
+    Job { id: str }
+    Machine { name: str }
+    Waiting { id: str }
+    Gpu { id: str }
+}
+
+/// The pointer is down: where it went down, over what, and what the map looked like.
+pub struct Grab {
+    pub x: f32
+    pub y: f32
+    pub cam: Cam
+    /// The node under it, or empty for the field.
+    pub key: str
+    pub home: ui.canvas.Pt
+    /// What a click there means, if this turns out to be one.
+    pub target: Target
+    pub moved: bool
+}
+
+pub struct MapState {
+    pub look: Look = .Overview
+    /// Where the owner has put the nodes. Empty: nobody has touched the map.
+    pub places: Vec<Place> = []
+    /// `None` shows everything, whatever the window's size.
+    pub cam: Option<Cam> = .None
+    pub grab: Option<Grab> = .None
+    /// The scale is changing: texts are stretched to it exactly instead of standing on sharp sizes.
+    pub zooming: bool = false
+    /// When it last changed, or 0 until the clock has looked.
+    pub zoomed_ns: u64 = 0
+}
+
+/// The scale has stood still for this long: texts are drawn sharp again.
+pub const SETTLE_NS: u64 = 150_000_000
+
+/// Time passes: fingers that rest have finished zooming.
+pub fn MapState.tick(mut m: MapState, now_ns: u64) {
+    if !m.zooming { return }
+    if m.zoomed_ns == 0 { m.zoomed_ns = now_ns } else if now_ns >= m.zoomed_ns + SETTLE_NS { m.zooming = false }
+}
+
+priv fn App.zoom_map(mut a: App, was: Cam, now: Cam) {
+    a.map.cam = .Some(now)
+    if now.z != was.z { a.map.zooming = true; a.map.zoomed_ns = 0 }
+}
+
+/// A pointer that has moved less than this has clicked.
+priv const CLICK_SLACK: f32 = 4.0
+/// How close to a wire a click counts, in screen points.
+priv const WIRE_SLACK: f32 = 9.0
+
+@derive(Eq)
+pub enum MapMsg {
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32 }
+    Up { x: f32, y: f32 }
+    Cancel
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool, precise: bool }
+    Zoom { by: f32, x: f32, y: f32 }
+    Fit
+    Tidy
+}
+
+/// What the view shows of `m` in `w` by `h` right now.
+pub fn eyes(m: MapScreen, w: f32, h: f32) -> Cam { m.cam ?? fit(m.bounds, w, h) }
+
+/// The node or the wire under a point of the view.
+@derive(Copy, Eq, Show)
+pub enum Hit { Field, Chip { ix: u64 }, Cord { ix: u64 } }
+
+pub fn hit(m: MapScreen, cam: Cam, x: f32, y: f32) -> Hit {
+    let p = cam.to_map(x, y)
+    // The last one is drawn on top.
+    let i = m.chips.len()
+    while i > 0 {
+        i -= 1
+        let r = m.chips[i].rect
+        if p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h { return .Chip(i) }
+    }
+    let best = WIRE_SLACK / cam.z
+    let found: Hit = .Field
+    for k in 0..m.cords.len() {
+        let d = wire_distance(m.cords[k].path, p)
+        if d < best { best = d; found = .Cord(k) }
+    }
+    found
+}
+
+/// What a click on node `c` at a point of the map means: a core or the memory of a job is the job,
+/// anything else the machine.
+pub fn target_in(c: Chip, p: ui.canvas.Pt) -> Target {
+    if c.id.is_empty() { return .Nothing }
+    if c.card is .Some(_) { return .Gpu(c.id.clone()) }
+    let (x, y) = (p.x - c.rect.x, p.y - c.rect.y)
+    if cell_under(x, y, c.cores.len(), c.shape.per, CORE_STEP, CORES_Y) is .Some(i) {
+        if !c.cores[i].job.is_empty() { return .Job(c.cores[i].job.clone()) }
+    }
+    if cell_under(x, y, GIGS_DRAWN, c.shape.gigs_per, GIG_STEP, c.shape.mem_y) is .Some(i) {
+        let n: u64 = 0
+        for g in c.gigs {
+            n += g.n
+            if i < n { if !g.job.is_empty() { return .Job(g.job.clone()) }; break }
+        }
+    }
+    .Machine(c.id.clone())
+}
+
+/// `m` is the map as it was drawn: the owner has aimed at that one, whatever has come in since.
+pub fn App.on_map(mut a: App, msg: MapMsg, w: f32, h: f32, m: MapScreen) {
+    let cam = eyes(m, w, h)
+    match msg {
+        .Down { x, y } => {
+            let g = Grab { x, y, cam, key: "", home: ui.canvas.Pt.new(0.0, 0.0), target: .Nothing, moved: false }
+            match hit(m, cam, x, y) {
+                .Chip(i) => {
+                    g.key = m.chips[i].key.clone()
+                    g.home = ui.canvas.Pt.new(m.chips[i].rect.x, m.chips[i].rect.y)
+                    g.target = target_in(m.chips[i], cam.to_map(x, y))
+                }
+                .Cord(i) => g.target = m.cords[i].target.clone()
+                .Field => {}
+            }
+            a.map.grab = .Some(move g)
+        }
+        .Move { x, y } => a.drag(m, x, y, w, h)
+        .Up { x, y } => {
+            a.drag(m, x, y, w, h)
+            if std.mem.take(mut a.map.grab) is .Some(g) {
+                if !g.moved { a.click(g.target) } else if !g.key.is_empty() { a.orders.push(.Keep) }
+            }
+        }
+        .Cancel => {
+            if std.mem.take(mut a.map.grab) is .Some(g) {
+                if g.moved && !g.key.is_empty() { a.orders.push(.Keep) }
+            }
+        }
+        .Wheel { x, y, dx, dy, zoom, precise } => {
+            if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
+            let next = if zoom || !precise {
+                let step = std.f32.clamp(dy, -120.0, 120.0) * (if precise { 0.008f32 } else { 0.004f32 })
+                cam.zoomed(std.f32.exp(0.0 - step), x, y)
+            } else { Cam { x: cam.x + dx / cam.z, y: cam.y + dy / cam.z, z: cam.z } }
+            a.zoom_map(cam, next.held(m.bounds, w, h))
+        }
+        .Zoom { by, x, y } => a.zoom_map(cam, cam.zoomed(by, x, y).held(m.bounds, w, h))
+        .Fit => a.map.cam = .None
+        .Tidy => {
+            a.map.places = []
+            a.map.cam = .None
+            a.orders.push(.Keep)
+        }
+    }
+}
+
+priv fn App.drag(mut a: App, m: MapScreen, x: f32, y: f32, w: f32, h: f32) {
+    let g = match std.mem.take(mut a.map.grab) { .Some(g) => move g, .None => return }
+    let (dx, dy) = (x - g.x, y - g.y)
+    if !g.moved && dx.abs() < CLICK_SLACK && dy.abs() < CLICK_SLACK {
+        a.map.grab = .Some(move g)
+        return
+    }
+    g.moved = true
+    let z = g.cam.z
+    if g.key.is_empty() {
+        a.map.cam = .Some(Cam { x: g.cam.x - dx / z, y: g.cam.y - dy / z, z }.held(m.bounds, w, h))
+    } else {
+        // The map stands still under a moving node, even if it was showing everything.
+        a.map.cam = .Some(g.cam)
+        a.put_node(m, g.key, snap(g.home.x + dx / z), snap(g.home.y + dy / z))
+    }
+    a.map.grab = .Some(move g)
+}
+
+/// Moves one node. From the first time on every node keeps its place.
+priv fn App.put_node(mut a: App, m: MapScreen, key: str, x: f32, y: f32) {
+    if !(x.abs() <= FAR) || !(y.abs() <= FAR) { return }
+    let _ = a.adopt(m)
+    for i in 0..a.map.places.len() {
+        if a.map.places[i].key == key {
+            a.map.places[i].x = x.to_f64()
+            a.map.places[i].y = y.to_f64()
+            return
+        }
+    }
+    if key.len() > KEY_BYTES { return }
+    // No room was left for it. The owner's own hand comes before a node that isn't here now.
+    let i: u64 = 0
+    while i < a.map.places.len() && a.map.places.len() >= KEPT_MAX {
+        let here = false
+        for n in m.chips { if n.key == a.map.places[i].key { here = true; break } }
+        if here { i += 1 } else { let _ = try a.map.places.remove(i) }
+    }
+    if a.map.places.len() < KEPT_MAX { a.map.places.push(Place { key: key.clone(), x: x.to_f64(), y: y.to_f64() }) }
+}
+
+/// Writes down where the nodes stand that have no place yet. Answers whether there were any. What
+/// is there already stays: when there is no more room, it is the newcomers who aren't kept.
+priv fn App.adopt(mut a: App, m: MapScreen) -> bool {
+    let any = false
+    let clients: u64 = 0
+    // The name of a rented machine never comes back, so its place is of no more use.
+    let i: u64 = 0
+    while i < a.map.places.len() {
+        let gone = is_gpu_key(a.map.places[i].key)
+        if gone { for n in m.chips { if n.key == a.map.places[i].key { gone = false; break } } }
+        if gone { let _ = try a.map.places.remove(i); any = true } else { i += 1 }
+    }
+    for p in a.map.places { if is_client_key(p.key) { clients += 1 } }
+    for n in m.chips {
+        if a.map.places.len() >= KEPT_MAX { break }
+        let stranger = is_client_key(n.key)
+        if n.key.len() > KEY_BYTES || (stranger && clients >= KEPT_CLIENTS) { continue }
+        if find_place(a.map.places, n.key) is .None {
+            if stranger { clients += 1 }
+            a.map.places.push(Place { key: n.key.clone(), x: n.rect.x.to_f64(), y: n.rect.y.to_f64() })
+            any = true
+        }
+    }
+    any
+}
+
+/// A new snapshot is in: a newcomer on a map that the owner has arranged gets its place for good,
+/// so the next newcomer doesn't move it. While nobody sees the map this waits.
+pub fn App.settle(mut a: App) {
+    if a.map.places.is_empty() || a.map.look != Look.Map || a.unseen { return }
+    let m = if a.feed.snap is .Some(s) { map_screen(a, s) } else { return }
+    if a.adopt(m) { a.orders.push(.Keep) }
+}
+
+priv fn App.click(mut a: App, t: Target) {
+    match t {
+        .Job(id) => a.pick(id)
+        .Machine(name) => { a.drop_choice(); a.spot = .Machine(name.clone()) }
+        .Waiting(id) => { a.drop_choice(); a.spot = .Waiting(id.clone()) }
+        .Gpu(id) => { a.drop_choice(); a.spot = .Gpu(id.clone()) }
+        .Nothing => {}
+    }
+}

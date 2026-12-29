@@ -1,0 +1,211 @@
+namespace berthapp
+
+priv const AT: i64 = NOW / STEP_MS
+
+/// A record of one machine: a text of levels for every core, the last letter is about now.
+priv fn told(machine: str, rows: Vec<str>) -> Track {
+    Track { machine: machine.clone(), from_ms: NOW - (rows[0].len().to_i64() - 1) * STEP_MS, step_ms: STEP_MS, cores: .Some(rows.clone()), total: .None }
+}
+
+priv fn small_server(name: str) -> Machine {
+    let m = server(name, "online")
+    m.cpu_total = 4.0
+    m.cpus_tasks = "1-3"
+    m
+}
+
+priv fn trace(a: App) -> Trace { if screen(a).trace is .Some(t) { t.clone() } else { trace_of(a, Snapshot {}) } }
+
+test "neighbors that look the same are one piece, and a hole or idleness is none" {
+    let t = Tracks {}
+    let s = Snapshot { time_ms: NOW, machines: [small_server("bear")], tracks: [told("bear", ["kkkfffa..ff"])] }
+    t.accept(mut s)
+    let from = AT - 10
+    let all = pieces(t.all[0], 0, [], from, AT + 1, 1)
+    assert all == [
+        Piece { from, to: from + 3, level: 10, task: NOBODY }, Piece { from: from + 3, to: from + 6, level: 5, task: NOBODY }
+        Piece { from: from + 9, to: from + 11, level: 5, task: NOBODY }
+    ]
+    // A job that begins in the middle of a piece cuts it.
+    let cut = pieces(t.all[0], 0, [Owner { task: 7, from: from + 1, to: from + 3 }], from, from + 3, 1)
+    assert cut == [Piece { from, to: from + 1, level: 10, task: NOBODY }, Piece { from: from + 1, to: from + 3, level: 10, task: 7 }]
+    assert pieces(t.all[0], 9, [], from, AT, 1).is_empty()
+}
+
+test "a piece of several steps stands on the same grid in every snapshot" {
+    let row = ""
+    for i in 0..600u64 { row.push(if i / 7 % 2 == 0 { "k" } else { "c" }) }
+    let t = Tracks {}
+    let s = Snapshot { time_ms: NOW, machines: [small_server("bear")], tracks: [told("bear", [row])] }
+    t.accept(mut s)
+    let (one, two) = (pieces(t.all[0], 0, [], AT - 500, AT - 100, 5), pieces(t.all[0], 0, [], AT - 498, AT - 98, 5))
+    assert one.len() > 20 && one[5] == two[5]
+    for p in one { assert floor_rem(p.from, 5) == 0 && floor_rem(p.to, 5) == 0 }
+    // However it is cut, it covers the same time without a gap.
+    for i in 1..one.len() { assert one[i].from == one[i - 1].to }
+}
+
+test "a busy hour of a core never takes more marks than points" {
+    let row = ""
+    for i in 0..1800u64 { row.push(if i % 2 == 0 { "k" } else { "b" }) }
+    let t = Tracks {}
+    let s = Snapshot { time_ms: NOW, machines: [small_server("bear")], tracks: [told("bear", [row])] }
+    t.accept(mut s)
+    let a = app_with([small_server("bear")], [])
+    for z in [Zoom.Ten, Zoom.Half, Zoom.Hour] {
+        a.on(.Zoomed(z))
+        let scale = trace(a).scale(960.0)
+        let bin = scale.bin(2.0)
+        assert pieces(t.all[0], 0, [], step_of(scale.t0), AT + 1, bin).len() <= 480
+    }
+}
+
+test "the load of a machine is drawn as stairs, with a line at zero and gaps where nothing is known" {
+    let t = Tracks {}
+    let x = Track { machine: "bear", from_ms: NOW - 7 * STEP_MS, step_ms: STEP_MS, cores: .None, total: .Some([0.0, 0.0, 0.0, 12.0, 12.0, -1.0, -1.0, 0.0]) }
+    let s = Snapshot { time_ms: NOW, machines: [small_server("bear")], tracks: [move x] }
+    // The machine itself says 7,4 now, but the record knows better.
+    t.accept(mut s)
+    let from = AT - 7
+    assert steps_of(t.all[0], from, AT + 1, 1) == [Stair { from, to: from + 3, load: 0 }, Stair { from: from + 3, to: from + 5, load: 12 }, Stair { from: from + 7, to: from + 8, load: 0 }]
+}
+
+test "every core of a server has a lane, every other machine a line" {
+    let a = app_with(every_kind(), [job("bear-1")])
+    let t = trace(a)
+    assert t.blocks.len() == 1 && t.blocks[0].cores == 32 && t.blocks[0].strays == 0
+    assert [s.name.clone() for s in t.strips] == ["otter", "barn", "Laptop"] && t.strips[0].role == "запасной" && t.strips[1].role == "наблюдение"
+    let h = t.blocks[0].height()
+    assert h >= 32.0 * LANE_H && t.height() == h + 3.0 * STRIP_H
+    assert t.under(0.0) == Under.Lane { block: 0, core: 0 } && t.under(LANE_H * 31.5) == Under.Lane { block: 0, core: 31 }
+    assert t.under(h - 1.0) == Under.Side { block: 0 } && t.under(h + STRIP_H * 2.5) == Under.Strip { ix: 2 }
+    assert t.under(t.height() + 1.0) == Under.Nothing && t.under(-1.0) == Under.Nothing
+}
+
+test "two servers stand one under the other, and few cores still leave room for the words" {
+    let a = app_with([small_server("bear"), server("oak", "online")], [])
+    a.feed.tracks.all[0].cores.push([0u8])
+    let t = trace(a)
+    assert t.blocks.len() == 2
+    let (one, two) = (t.blocks[0].height(), t.blocks[1].height())
+    assert one > 4.0 * LANE_H && one >= FACT_Y + FACT_STEP * (t.blocks[0].facts.len() - 1).to_f32()
+    assert t.under(one + LANE_H * 0.5) == (if t.blocks[1].lanes() > 0 { Under.Lane { block: 1, core: 0 } } else { Under.Side { block: 1 } }) && two > 0.0
+}
+
+test "a job is found on each of its cores and only there" {
+    let j = job("bear-1")
+    j.cpus = "1-2,5"
+    let a = app_of(Snapshot { time_ms: NOW, machines: [server("bear", "online")], jobs: [move j], history: [over("bear-2", "failed", 600_000, 800)] })
+    let t = trace(a)
+    let s = t.scale(960.0)
+    let x = s.x(NOW - 60_000)
+    for c in 0..8u64 {
+        let found = t.task_at(x, (c.to_f32() + 0.5) * LANE_H, 960.0)
+        assert (found is .Some(_)) == (c == 1 || c == 2 || c == 5)
+    }
+    assert t.task_at(s.x(NOW - 200_000), LANE_H * 1.5, 960.0) is .None
+    // Less than a point wide, and still it can be hit.
+    let tiny = t.task_at(s.x(NOW - 600_000) + 2.0, LANE_H * 5.5, 960.0)
+    assert if tiny is .Some(i) { t.tasks[i].id == "bear-2" && t.tasks[i].bad && t.tasks[i].end == "код 0" } else { false }
+    assert press(t, 50.0, 5.0, 960.0) == .Some(Msg.PickMachine("bear")) && press(t, GUT + x, LANE_H * 1.5, 960.0) == .Some(Msg.Pick("bear-1"))
+    assert press(t, GUT + x, LANE_H * 7.5, 960.0) is .None
+}
+
+test "with an old agent jobs stand in rows of their own and none hides another" {
+    let bear = server("bear", "online")
+    bear.cpus_tasks = ""
+    let jobs: Vec<Job> = []
+    for i in 0..3u64 { let j = job("bear-$i"); j.cpus = ""; jobs.push(move j) }
+    let past: Vec<Past> = []
+    for i in 0..4i64 { let p = over("bear-p$i", "ok", 600_000 + i * 60_000, 30_000); p.cpus = ""; past.push(move p) }
+    let a = app_of(Snapshot { time_ms: NOW, machines: [move bear], jobs: move jobs, history: move past })
+    let t = trace(a)
+    let b: view Block = t.blocks[0]
+    // Those that are over took turns in the first row.
+    assert b.cores == 0 && b.strays == 3
+    for i in 0..t.tasks.len() { for k in 0..i {
+        let (x, y) = (t.tasks[i].clone(), t.tasks[k].clone())
+        assert x.row != y.row || x.from >= y.to || y.from >= x.to
+    } }
+    assert b.facts[b.facts.len() - 1].rest == "ядра не записаны"
+    assert t.task_at(t.scale(960.0).x(NOW - 9000), LANE_H * 1.5, 960.0) is .Some(_)
+}
+
+test "a crowd of jobs without cores takes a dozen rows" {
+    let jobs: Vec<Job> = []
+    for i in 0..60u64 { let j = job("bear-$i"); j.cpus = "no"; jobs.push(move j) }
+    assert trace(app_with([server("bear", "online")], move jobs)).blocks[0].strays == 12
+}
+
+test "what is older than an hour, or can't be, isn't drawn" {
+    let odd = over("bear-x", "ok", 60_000, -5000)
+    let never = over("bear-y", "ok", 60_000, 10)
+    never.started_ms = 0
+    let late = job("bear-z")
+    late.created_ms = NOW + 900_000
+    let a = app_of(Snapshot { time_ms: NOW, machines: [server("bear", "online")], jobs: [move late], history: [over("bear-1", "ok", 4_000_000, 1000), move odd, move never, over("bear-2", "stopped", 10_000, 1000)] })
+    let t = trace(a)
+    assert t.tasks.len() == 1 && t.tasks[0].id == "bear-2" && t.tasks[0].end == "стоп"
+}
+
+test "time and place on the axis agree" {
+    let a = app_with([server("bear", "online")], [])
+    for z in [Zoom.Ten, Zoom.Half, Zoom.Hour] {
+        a.on(.Zoomed(z))
+        let t = trace(a)
+        let s = t.scale(960.0)
+        assert s.x(s.t0) == 0.0 && s.x(NOW) > 850.0 && s.x(NOW) < 900.0
+        assert (s.time(s.x(NOW - 300_000)) - (NOW - 300_000)).abs() < 1000
+        let marks = times(t, s, 0)
+        assert marks.len() >= 6 && marks.len() <= 12
+        for m in marks { assert m % (grid_minutes(z) * MIN_MS) == 0 }
+    }
+    assert clock(NOW, 0, true) == "14:13:20" && clock(NOW, 3600, false) == "15:13" && clock(NOW, -86_400, false) == "14:13"
+}
+
+test "the hint tells the time, the core and the job" {
+    let a = app_of(Snapshot { time_ms: NOW, machines: [server("bear", "online"), mac("desk", true)], jobs: [job("bear-1")], tracks: [told("bear", ["bbbb", "kkkk", "aaaa", "aaaa", "aaaa", "aa.a", "cccc"])] })
+    let t = trace(a)
+    let s = t.scale(960.0)
+    let x = s.x(NOW - 3000)
+    assert hint_rows(t, a.feed.tracks, s, 0, x, LANE_H * 1.5) == ["14:13:17   ядро 1", "1  atlas", "atlas-tests, 4 ядра, 3 мин 05 с"]
+    assert hint_rows(t, a.feed.tracks, s, 0, x, LANE_H * 0.5)[1] == "система, 10 %"
+    assert hint_rows(t, a.feed.tracks, s, 0, x, LANE_H * 6.5)[1] == "свободно, 20 %"
+    assert hint_rows(t, a.feed.tracks, s, 0, x, LANE_H * 5.5)[1] == "записи нет"
+    assert hint_rows(t, a.feed.tracks, s, 0, s.x(NOW), t.blocks[0].height() + 5.0)[1] == "1 ядро"
+}
+
+test "how long it took, in words" {
+    assert Lang.Ru.lasted(1100) == "1,1 с" && Lang.Ru.lasted(9949) == "9,9 с" && Lang.Ru.lasted(9960) == "10 с" && Lang.Ru.lasted(188_000) == "3 мин 08 с" && Lang.Ru.lasted(-5) == "0,0 с"
+    assert short_id("bear-7f3k2m", "bear") == "7f3k2m" && short_id("bear-", "bear") == "bear-" && short_id("other", "bear") == "other"
+    assert Lang.Ru.tenth(9.44) == "9,4" && Lang.Ru.tenth(-1.0) == "0,0" && Lang.Ru.tenth(0.0 / 0.0) == "0,0"
+}
+
+test "a job of the history lies on its cores even when nothing was recorded then" {
+    let (seen, blind, bare) = (over("bear-1", "ok", 60_000, 20_000), over("bear-2", "ok", 600_000, 90_000), over("bear-3", "ok", 900_000, 90_000))
+    bare.cpus = ""
+    // The record began two minutes ago, after a restart of the agent.
+    let row = ""
+    for _i in 0..60u64 { row.push("c") }
+    let rows: Vec<str> = []
+    for _c in 0..8u64 { rows.push(row.clone()) }
+    let a = app_of(Snapshot { time_ms: NOW, machines: [server("bear", "online")], history: [move seen, move blind, move bare], tracks: [told("bear", rows)] })
+    let t = trace(a)
+    let s = t.scale(960.0)
+    let i = t.task_at(s.x(NOW - 630_000), LANE_H * 5.5, 960.0) ?? NOBODY
+    assert t.tasks[i].id == "bear-2" && t.blocks[0].runs_of(t.tasks[i]) == [Run { lo: 5, hi: 6 }]
+    let r: view Record = a.feed.tracks.all[0]
+    assert r.level(5, step_of(t.tasks[i].from), step_of(t.tasks[i].to)) == UNKNOWN && !r.knows([5, 6], step_of(NOW - 690_000), step_of(NOW - 600_000)) && r.knows([5], step_of(NOW - 80_000), step_of(NOW - 60_000))
+    assert hint_rows(t, a.feed.tracks, s, 0, s.x(NOW - 630_000), LANE_H * 5.5)[3] == "загрузка не записана"
+    assert hint_rows(t, a.feed.tracks, s, 0, s.x(NOW - 70_000), LANE_H * 5.5).len() == 3
+    // Nobody has told the cores of this one: it stands under them, not on them.
+    let k = t.task_at(s.x(NOW - 930_000), LANE_H * 32.5, 960.0) ?? NOBODY
+    assert t.tasks[k].id == "bear-3" && t.blocks[0].strays == 1
+}
+
+test "of a long history the newest jobs are drawn" {
+    let past: Vec<Past> = []
+    for i in 0..400i64 { past.push(over("bear-$i", "ok", i * 5000, 4000)) }
+    let t = trace(app_of(Snapshot { time_ms: NOW, machines: [server("bear", "online")], history: move past }))
+    assert t.tasks.len() == 300 && t.tasks[299].id == "bear-0" && t.tasks[0].id == "bear-299"
+}

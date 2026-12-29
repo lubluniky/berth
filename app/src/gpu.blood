@@ -1,0 +1,201 @@
+/// Machines with GPUs, rented at Runpod by the hour: what they are and cost, in words. The app never
+/// talks to Runpod and can't delete one: it only repeats what `berth` has told.
+namespace berthapp
+
+/// Rented machines that get a node on the map.
+pub const GPUS_MAX: u64 = 20
+
+/// What the map says about one, line by line.
+@derive(Eq)
+pub struct Card {
+    /// `$0.69`, for an hour.
+    pub price: str
+    pub state: str
+    pub bad: bool
+    pub who: str
+    pub spent: str
+    /// When it is deleted.
+    pub until: str
+    pub meter: Meter
+}
+
+/// The cards of one machine in numbers and in cells, like the cores and the memory of a server.
+@derive(Eq)
+pub struct Meter {
+    /// Hundredths of every card that work.
+    pub fills: Vec<u64>
+    pub load: str
+    /// `41.2 of 96 GB`, of all cards.
+    pub mem: str
+    /// Heat of the hottest card and power of all, nothing when they don't tell.
+    pub heat: str
+    pub watts: str
+    /// Cells of memory that are used, all of them, and how many GB one is.
+    pub used: u64
+    pub cells: u64
+    pub gig: u64
+}
+
+/// Numbers of the cards older than this are no longer true. A mac without the key gets them once a minute.
+priv const METER_OLD_MS: i64 = 240_000
+/// More cells than this make a node too tall: then a cell is several GB.
+priv const VIDEO_CELLS_MAX: u64 = 416
+/// The violet of the palette.
+pub const GPU_HUE: u64 = 2
+
+pub fn meter_of(l: Lang, g: Gpu, now_ms: i64) -> Meter {
+    let none: Vec<GpuMeter> = []
+    let all = g.cards ?? none
+    let fresh = g.cards_ms > 0 && now_ms - g.cards_ms < METER_OLD_MS
+    let out = Meter { fills: [], load: "?", mem: "?", heat: "", watts: "", used: 0, cells: 0, gig: 1 }
+    let (sum, known, hot, watts, limit, used, total) = (0.0f64, 0u64, -1.0f64, -1.0f64, 0.0f64, -1.0f64, 0.0f64)
+    let limits = true
+    for i in 0..all.len() {
+        if i >= 64 { break }
+        let c: view GpuMeter = all[i]
+        if c.mem_total_mb > 0.0 && c.mem_total_mb < 1.0e8 { total += c.mem_total_mb }
+        if !fresh { continue }
+        let u = if c.util_pct >= 0.0 && c.util_pct <= 100.0 { sum += c.util_pct; known += 1; c.util_pct } else { 0.0f64 }
+        out.fills.push((u + 0.5).to_u64())
+        if c.temp_c >= 0.0 && c.temp_c < 1000.0 && c.temp_c > hot { hot = c.temp_c }
+        if c.power_w >= 0.0 && c.power_w < 1.0e5 { watts = (if watts < 0.0 { 0.0f64 } else { watts }) + c.power_w }
+        if c.power_limit_w > 0.0 && c.power_limit_w < 1.0e5 { limit += c.power_limit_w } else { limits = false }
+        if c.mem_used_mb >= 0.0 && c.mem_used_mb < 1.0e8 { used = (if used < 0.0 { 0.0f64 } else { used }) + c.mem_used_mb }
+    }
+    // A machine that nobody has measured yet still shows its cards.
+    if out.fills.is_empty() { for i in 0..(if g.count >= 1.0 && g.count < 64.0 { (g.count + 0.5).to_u64() } else { 1u64 }) { out.fills.push(0) } }
+    if known > 0 {
+        let mean = l.percent((sum / known.to_f64() + 0.5).to_u64())
+        out.load = if known > 1 { l.on_average(mean) } else { mean }
+    }
+    if hot >= 0.0 { out.heat = "${(hot + 0.5).to_u64()} °C" }
+    if watts >= 0.0 { out.watts = l.watts((watts + 0.5).to_u64(), if limits { (limit + 0.5).to_u64() } else { 0 }) }
+    if total > 0.0 {
+        let gb = (total / 1024.0 + 0.5).to_u64()
+        out.gig = (gb + VIDEO_CELLS_MAX - 1) / VIDEO_CELLS_MAX
+        if out.gig < 1 { out.gig = 1 }
+        out.cells = gb / out.gig
+        out.mem = "${if used < 0.0 { "?" } else { l.tenth(used / 1024.0) }} ${l.of_gb("$gb")}"
+        // A little is still something, but the few megabytes of an empty card aren't.
+        if used >= 52.0 {
+            let n = (used / 1024.0 / out.gig.to_f64() + 0.5).to_u64()
+            out.used = if n < 1 { 1 } else if n > out.cells { out.cells } else { n }
+        }
+    }
+    out
+}
+
+/// Heat and power in one line.
+pub fn Meter.warmth(m: Meter) -> str { if m.heat.is_empty() || m.watts.is_empty() { "${m.heat}${m.watts}" } else { "${m.heat}, ${m.watts}" } }
+
+/// A machine that costs nothing is one whose price isn't known yet.
+priv fn price(g: Gpu) -> f64 { if g.cost_per_hour > 0.0 { g.cost_per_hour } else { -1.0 } }
+
+pub fn price_words(l: Lang, g: Gpu) -> str { if price(g) < 0.0 { l.price_unknown() } else { l.per_hour(l.dollars(price(g))) } }
+
+/// `2 × RTX 4090`.
+pub fn gpu_name(l: Lang, g: Gpu, max: u64) -> str {
+    let card = clean(g.type, max)
+    let name = if card.is_empty() { l.card_unknown() } else { card }
+    if g.count >= 1.0 && g.count < 1000.0 { "${(g.count + 0.5).to_u64()} × $name" } else { name }
+}
+
+/// `Busy` means that `berth` has seen some work, of the GPU or of the processor.
+pub fn gpu_state(l: Lang, g: Gpu) -> str { l.gpu_state(g.state) ?? l.state_unknown() }
+
+/// A card is narrow: the name of the GPU needs the place more than a long word for an unknown state.
+priv fn short_state(l: Lang, g: Gpu) -> str { l.gpu_state(g.state) ?? l.unknown_state() }
+
+pub fn is_gpu_bad(g: Gpu) -> bool { g.state == "unguarded" }
+
+/// The moment it is deleted, as far as anyone knows: `18:40, in 28m`.
+pub fn gpu_until(l: Lang, g: Gpu, now_ms: i64, zone_s: i64) -> str {
+    if g.state == "stopped" { return l.soon() }
+    if g.expires_ms <= 0 { return l.some_time() }
+    if g.expires_ms <= now_ms { return l.overdue() }
+    l.at_and_in(clock(g.expires_ms, zone_s, false), l.span(g.expires_ms - now_ms))
+}
+
+pub fn card_of(g: Gpu, a: App, now_ms: i64) -> Card {
+    let l = a.lang
+    let by = who(a, g.agent, g.client, "")
+    Card {
+        price: if price(g) < 0.0 { l.unknown_price() } else { l.dollars(price(g)) }, state: short_state(l, g), bad: is_gpu_bad(g), who: if by.is_empty() { l.unknown_owner() } else { by }
+        spent: if g.spent >= 0.0 { "~${l.dollars(g.spent)}" } else { "?" }, until: gpu_until(l, g, now_ms, a.zone_s), meter: meter_of(l, g, now_ms)
+    }
+}
+
+/// The line under the numbers: how many there are and what they cost. Nothing when there are none.
+pub fn gpu_line(l: Lang, gpus: Vec<Gpu>) -> str {
+    if gpus.is_empty() { return "" }
+    let (sum, spent) = (0.0f64, 0.0f64)
+    let (dark, idle): (u64, u64) = (0, 0)
+    let known = true
+    for g in gpus {
+        if price(g) < 0.0 { dark += 1 } else { sum += price(g) }
+        if g.spent >= 0.0 { spent += g.spent } else { known = false }
+        if g.state == "idle" { idle += 1 }
+    }
+    let n = gpus.len()
+    let out = "${l.machines(n)}, "
+    out.push(if dark == n { l.price_unknown() } else { l.per_hour(l.dollars(sum)) })
+    if dark > 0 && dark < n { out.push(" ${l.and_unpriced(dark)}") }
+    if known { out.push(", ${l.spent("~${l.dollars(spent)}")}") } else if spent > 0.0 { out.push(", ${l.spent_over(l.dollars(spent))}") }
+    if idle > 0 { out.push(", ${l.idle_gpus(idle, n)}") }
+    out
+}
+
+/// What costs most when nobody looks comes first.
+priv fn rank(code: str) -> u64 {
+    match code { "stray" => 0, "book" => 1, "silent" => 2, "trouble" => 3, "watch" => 4, "balance" => 5, "day" => 6, "old" => 7, "low_util" => 7, "balance_old" => 8, _ => 9 }
+}
+
+/// Every warning in words, each once, the costliest first.
+pub fn gpu_notes(l: Lang, ws: Vec<GpuWarning>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in 0..10u64 {
+        for w in ws {
+            if rank(w.code) != r || out.len() >= 50 { continue }
+            let t = l.warning(w.code, clean(w.gpu, 60))
+            if !out.contains(t) { out.push(move t) }
+        }
+    }
+    out
+}
+
+pub fn find_gpu(s: Snapshot, id: str) -> Option<Gpu> {
+    for g in s.gpus { if g.id == id { return .Some(g.clone()) } }
+    .None
+}
+
+/// The lower part about a rented machine.
+fn gpu_low(mut out: Low, a: App, g: Gpu, s: Snapshot) {
+    let l = a.lang
+    let now = s.time_ms
+    out.about = .Gpu
+    out.id = g.id.clone()
+    out.title = gpu_name(l, g, 32)
+    out.state = gpu_state(l, g)
+    out.bad = is_gpu_bad(g)
+    out.command = l.deleted_at(price_words(l, g), gpu_until(l, g, now, a.zone_s))
+    let by = clean(g.agent, 28)
+    let from = a.called(g.client, 20)
+    if by.is_empty() && from.is_empty() { put(mut out.facts, l.who(), "?", l.unknown_who()) }
+        else if by.is_empty() { put(mut out.facts, l.who(), from, "") } else { put(mut out.facts, l.who(), by, if from.is_empty() { "" } else { l.from(from) }) }
+    put(mut out.facts, l.machine_title(), clean(g.id, 28), "")
+    put(mut out.facts, l.price_title(), l.dollars(price(g)), l.price_note())
+    put(mut out.facts, l.spent_title(), if g.spent >= 0.0 { "~${l.dollars(g.spent)}" } else { "?" }, l.spent_note())
+    let m = meter_of(l, g, now)
+    put(mut out.facts, l.load(), m.load.clone(), if m.load == "?" { l.card_silent() } else { "" })
+    put(mut out.facts, l.memory(), m.mem.clone(), "")
+    put(mut out.facts, l.heat(), m.heat.clone(), "")
+    put(mut out.facts, l.power(), m.watts.clone(), "")
+    if g.created_ms > 0 { put(mut out.facts, l.rented(), clock(g.created_ms, a.zone_s, false), l.ago(now, g.created_ms)) }
+    if g.keep && g.keep_until_ms > now { put(mut out.facts, l.held_until(), clock(g.keep_until_ms, a.zone_s, false), l.more_time(l.span(g.keep_until_ms - now))) }
+    if g.last_seen_ms > 0 { put(mut out.facts, l.answer(), clock(g.last_seen_ms, a.zone_s, true), l.ago(now, g.last_seen_ms)) } else { put(mut out.facts, l.answer(), "", l.no_answer_yet()) }
+    if g.disk_gb > 0.0 { put(mut out.facts, l.disk_title(), l.num(g.disk_gb), l.gb()) }
+    put(mut out.facts, l.image(), clean(g.image, 60), "")
+    out.procs_note = l.gpu_rule(g.state)
+    if is_plain_name(g.id) { out.terminal = "berth gpu rm ${g.id} --human" }
+    out.terminal_note = terminal_words(a)
+}

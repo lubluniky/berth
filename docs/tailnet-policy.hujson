@@ -1,0 +1,51 @@
+// Tailnet policy for a berth fleet. Nothing applies it for you: read it, fill in the addresses
+// and save it in the Tailscale admin console → Access controls, before the first server joins.
+//
+// What it changes against the default "everyone reaches everything":
+//   - your own untagged machines keep reaching each other exactly as before;
+//   - fleet servers carry tag:berth. Only the two Macs that start tasks reach them, only on
+//     the agent's port and on SSH for the first install and the fallback;
+//   - fleet servers reach nobody: not the Macs, not each other. There is no rule with
+//     tag:berth as a source, and everything not granted is refused.
+//
+// Keep the other sections of your current policy ("ssh", "nodeAttrs", …) and replace only
+// "acls" with the "grants" below: an old "accept * → *" left in "acls" undoes all of this.
+{
+	"tagOwners": {
+		"tag:berth": ["autogroup:admin"],
+	},
+
+	// `tailscale status` on any Mac prints these.
+	"hosts": {
+		"laptop": "100.64.0.1",
+		"desk":   "100.64.0.2",
+	},
+
+	"grants": [
+		// Own machines among themselves, as today. A tagged machine is not a member's one.
+		{"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]},
+
+		// Macs that start tasks → servers: the agent, and SSH as the fallback.
+		{"src": ["laptop", "desk"], "dst": ["tag:berth"], "ip": ["tcp:7733", "tcp:22"]},
+	],
+
+	// Tailscale refuses to save a policy that breaks these.
+	"tests": [
+		{
+			"src":    "laptop",
+			"proto":  "tcp",
+			"accept": ["tag:berth:7733", "tag:berth:22", "desk:22"],
+			"deny":   ["tag:berth:80", "tag:berth:443", "tag:berth:5432"],
+		},
+		{
+			"src":    "desk",
+			"proto":  "tcp",
+			"accept": ["tag:berth:7733", "tag:berth:22", "laptop:22"],
+		},
+		{
+			"src":   "tag:berth",
+			"proto": "tcp",
+			"deny":  ["laptop:22", "desk:22", "tag:berth:7733", "tag:berth:22"],
+		},
+	],
+}

@@ -1,0 +1,170 @@
+/// Colors, fonts and lines of text. Only data has a color: a project keeps its own, red is trouble,
+/// everything else is one shade by day and by night.
+namespace berthapp
+
+/// The app's own fonts, see `bundle/fonts`: numbers, names and commands are Martian Mono, words are
+/// Golos Text.
+pub const MONO: u8 = ui.FACE_USER
+pub const MONO_MED: u8 = ui.FACE_USER + 1u8
+pub const TEXT: u8 = ui.FACE_USER + 2u8
+pub const TEXT_MED: u8 = ui.FACE_USER + 3u8
+pub const TEXT_SEMI: u8 = ui.FACE_USER + 4u8
+
+pub fn font_files() -> Vec<str> {
+    ["MartianMonoCn-Regular", "MartianMonoCn-Medium", "GolosText-Regular", "GolosText-Medium", "GolosText-SemiBold"]
+}
+
+/// How much old numbers fade.
+const STALE_ALPHA: f32 = 0.45
+pub const HUES: u64 = 5
+/// Every sign of the mono font is this wide, in its size.
+const MONO_W: f32 = 0.6
+
+@derive(Copy)
+struct Ink {
+    light: bool
+    bg: ui.Color
+    /// Under the chips of the map and the lower part.
+    sink: ui.Color
+    line: ui.Color
+    line2: ui.Color
+    fg: ui.Color
+    soft: ui.Color
+    dim: ui.Color
+    /// A machine's own processes, and jobs without a project.
+    own: ui.Color
+    bad: ui.Color
+    /// Text on a filled square.
+    ink: ui.Color
+}
+
+priv fn rgb(x: u32) -> ui.Color { ui.Color.from_rgb(x, 1.0) }
+
+/// `c` over `bg` the way a browser mixes them. `ui` mixes light, which comes out brighter.
+fn mix(bg: ui.Color, c: ui.Color, alpha: f32) -> ui.Color { ui.Color.over_srgb(bg, c, alpha) }
+
+fn ink(light: bool) -> Ink {
+    if light {
+        Ink {
+            light, bg: rgb(0xf4f8f6), sink: rgb(0xe9f0ed), line: rgb(0xd7e2dd), line2: rgb(0xb4c4bd), fg: rgb(0x10201c)
+            soft: rgb(0x50665f), dim: rgb(0x879b94), own: rgb(0x6d837b), bad: rgb(0xd5301f), ink: rgb(0xfbfdfc)
+        }
+    } else {
+        Ink {
+            light, bg: rgb(0x0c1715), sink: rgb(0x09110f), line: rgb(0x1f2f2b), line2: rgb(0x31453f), fg: rgb(0xe4eeea)
+            soft: rgb(0x8ca39b), dim: rgb(0x5b7069), own: rgb(0x7f968e), bad: rgb(0xff6a5c), ink: rgb(0x0b1513)
+        }
+    }
+}
+
+/// The color of a project. `NO_HUE` is a job without one.
+pub const NO_HUE: u64 = 99
+
+fn Ink.hue(k: Ink, i: u64) -> ui.Color {
+    if i == NO_HUE { return k.own }
+    let night: [u32; 5] = [0xf2a65a, 0x62c3f5, 0xb9a2f7, 0xa5d46a, 0xf593b8]
+    let day: [u32; 5] = [0xc9690b, 0x0b7fc0, 0x7452d8, 0x4f8a14, 0xcc3f79]
+    rgb(if k.light { day[i % HUES] } else { night[i % HUES] })
+}
+
+fn Ink.theme(k: Ink) -> ui.tokens.Theme { if k.light { .Light } else { .Dark } }
+
+// Text. Both fonts have a line box of 1.2 of the size; the baseline is at 1.0 in one and at 0.98 in
+// the other, so a baseline of the design is a box here.
+
+priv fn ascent(face: u8) -> f32 { if face == MONO || face == MONO_MED { 1.0 } else { 0.98 } }
+
+fn ink_style(size: f32, face: u8, c: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(c) } }
+
+fn wide(mut v: ui.View<Msg>, text: str, size: f32, face: u8) -> f32 {
+    // Counting signs is cheaper than asking the system, and exact for this font.
+    if (face == MONO || face == MONO_MED) && is_plain(text) { return text.len().to_f32() * MONO_W * size }
+    v.measure_text(text, ui.Font.sized(size, face))
+}
+
+priv fn is_plain(s: str) -> bool {
+    for i in 0..s.len() { let c = s.byte(i); if c < 0x20 || c > 0x7e { return false } }
+    true
+}
+
+/// One line that gives up what doesn't fit, with `…`.
+fn line(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, size: f32, face: u8, c: ui.Color) {
+    let st = v.style(ink_style(size, face, c))
+    v.text_box(key, text, w, .Fixed(size * 1.4), st)
+}
+
+/// A text that wraps.
+fn para(mut v: ui.View<Msg>, key: str, text: str, size: f32, c: ui.Color) {
+    let st = v.style(ink_style(size, TEXT, c))
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// One line inside a stack: it starts at `x` and stands on `base`, at most `w` wide. Answers how
+/// wide it is.
+fn text_at(mut v: ui.View<Msg>, key: str, text: str, x: f32, base: f32, w: f32, size: f32, face: u8, c: ui.Color) -> f32 {
+    if text.is_empty() || w < 4.0 { return 0.0 }
+    let full = wide(mut v, text, size, face) + 1.0
+    let take = std.f32.min(full, w)
+    let top = std.f32.max(base - ascent(face) * size, 0.0)
+    let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(c), pad: ui.Insets { left: x, top, right: 0.0, bottom: 0.0 } })
+    v.text_box(key, text, .Fixed(x + take), .Fixed(top + size * 1.2), st)
+    take - 1.0
+}
+
+/// The same, but it ends at `x`.
+fn text_to(mut v: ui.View<Msg>, key: str, text: str, x: f32, base: f32, w: f32, size: f32, face: u8, c: ui.Color) -> f32 {
+    let full = std.f32.min(wide(mut v, text, size, face) + 1.0, w)
+    text_at(mut v, key, text, x - full + 1.0, base, w, size, face, c)
+}
+
+/// The same as marks of the open group: for texts of a drawing. `how` is where `x` is in it. With
+/// `stretch` the drawn letters are scaled, and `x` and `base` stay where they are.
+fn mark(mut v: ui.View<Msg>, text: str, x: f32, base: f32, size: f32, face: u8, c: ui.Color, how: ui.TextAlign, stretch: f32 = 1.0) {
+    if text.is_empty() { return }
+    let w = wide(mut v, text, size, face) + 2.0
+    let from = match how { .Right => x - w * stretch, .Center => x - w * stretch * 0.5, _ => x }
+    // `ui` scales a mark around its middle.
+    let half = (1.0 - stretch) * 0.5
+    let at = ui.Rect.new(from - w * half, base - ascent(face) * size * stretch - size * 1.2 * half, w, size * 1.2)
+    let _ = v.paint_text(text, ui.PaintText { at, color: c, scale: stretch, font: ui.Font { align: how, ..ui.Font.sized(size, face) } })
+}
+
+/// `text` cut to `w` points.
+fn shorten(mut v: ui.View<Msg>, text: str, w: f32, size: f32, face: u8) -> str {
+    let full = wide(mut v, text, size, face)
+    if full <= w || !(full > 0.0) { return text.clone() }
+    let chars = (std.text.char_count(text).to_f32() * std.f32.max(w, 0.0) / full).to_u64()
+    clean(text, if chars > 2 { chars - 1 } else { 1 })
+}
+
+/// A box of its own size at `x`, `y` of a stack. Clicks and hovers belong to what is in it.
+fn at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
+    v.col(key, ui.Box { w: .Fixed(x + w), h: .Fixed(y + h), style: st }) { mut v => body(mut v) }
+}
+
+fn fill(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: c, radius: 0.0 })
+}
+
+fn outline(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, radius: f32, thick: f32, c: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ui.Color.clear(), radius, border_w: thick, border_color: c })
+}
+
+/// A thin line between two parts of the window.
+fn rule_h(mut v: ui.View<Msg>, key: str, c: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(c) })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: st })
+    v.decorative()
+}
+
+/// A word that can be pressed, without a frame.
+fn word_button(mut v: ui.View<Msg>, key: str, label: str, size: f32, face: u8, c: ui.Color, lit: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(size, face), color: .Some(c), hover_color: .Some(lit), pressed_color: .Some(lit)
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 4.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}

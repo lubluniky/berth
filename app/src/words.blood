@@ -1,0 +1,110 @@
+/// Makes foreign text safe to draw, and a few sums. What the app itself says is in `lang.blood`.
+namespace berthapp
+
+/// Whether `c` must not reach the screen: control characters, and the marks that reorder or hide
+/// the text around them.
+priv fn is_hostile(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c < 0xa0)
+        || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e)
+        || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff || c == 0x061c
+        || (c >= 0xe0000 && c <= 0xe007f)
+}
+
+/// A line of a program's output: like `clean`, but it keeps the indentation and columns.
+pub fn clean_output(text: str, max: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let next = i + d.len
+        let c: u32 = d.c
+        if n >= max {
+            out.push("…")
+            break
+        }
+        if c == 9 {
+            out.push("    ")
+            n += 4
+        } else if !is_hostile(c) {
+            let piece: view str = text[i..next]
+            out.push(piece)
+            n += 1
+        }
+        i = next
+    }
+    out
+}
+
+/// Foreign text as one safe line of at most `max` characters.
+pub fn clean(text: str, max: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    let gap = false
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let next = i + d.len
+        let c: u32 = d.c
+        if is_hostile(c) || c == 0x20 {
+            gap = !out.is_empty()
+            i = next
+            continue
+        }
+        if gap {
+            if n + 1 >= max {
+                out.push("…")
+                return out
+            }
+            out.push(" ")
+            n += 1
+            gap = false
+        }
+        if n >= max {
+            out.push("…")
+            return out
+        }
+        let piece: view str = text[i..next]
+        out.push(piece)
+        n += 1
+        i = next
+    }
+    out
+}
+
+/// Whether a text has Russian letters.
+pub fn has_cyrillic(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let c: u32 = d.c
+        if c >= 0x400 && c <= 0x4ff { return true }
+        i += d.len
+    }
+    false
+}
+
+/// An id or a machine name that is safe to hand to `berth` as an argument: never an option.
+pub fn is_plain_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 || s.byte(0) == '-' { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+/// `part` of `whole` in thousandths.
+pub fn share(part: f64, whole: f64) -> u64 {
+    if !(whole > 0.0) || !(part > 0.0) { return 0 }
+    let r = part / whole
+    if r >= 1.0 { 1000 } else { (r * 1000.0).to_u64() }
+}
+
+/// The rest of `x / n` that is never negative.
+pub fn floor_rem(x: i64, n: i64) -> i64 {
+    let r = x % n
+    if r < 0 { r + n } else { r }
+}

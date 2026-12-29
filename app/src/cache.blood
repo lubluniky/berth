@@ -1,0 +1,101 @@
+/// The last hour of loads that only the app itself writes down: macs, spare and watched machines.
+/// Nobody else keeps it, so it lies in a file of the app's cache folder between two starts. The
+/// cores of a server aren't here: its agent keeps them.
+namespace berthapp
+
+/// How often it is written while the app runs.
+pub const CACHE_EVERY_MS: i64 = 60_000
+/// More than `RECORDS_MAX` machines with full records take.
+pub const CACHE_BYTES: u64 = 2_097_152
+priv const CACHE_V: u64 = 1
+priv const HOUR_STEPS: i64 = 1800
+priv const FILE_NAME: str = "load.json"
+priv const OWNER_ONLY: u32 = 0o600
+priv const OWNER_ONLY_DIR: u32 = 0o700
+
+@derive(std.Json)
+priv struct CachedLoad {
+    machine: str
+    /// The first step, in steps of `STEP_MS` from the epoch.
+    first: i64
+    /// Tenths of a core, -1 when nothing is known.
+    total: Vec<i64>
+}
+
+@derive(std.Json)
+priv struct Cached { v: u64, step_ms: i64, loads: Vec<CachedLoad> }
+
+priv fn is_ours(x: i64) -> bool { x >= 0 && x < 100_000 }
+
+/// The last hour before `now_ms` as a text, or nothing when there is nothing to keep.
+pub fn Tracks.write_cache(t: Tracks, now_ms: i64) -> str {
+    let (last, out) = (step_of(now_ms), Vec<CachedLoad>.new())
+    for r in t.all {
+        if !r.cores.is_empty() { continue }
+        let from = if r.first > last - HOUR_STEPS { r.first } else { last - HOUR_STEPS + 1 }
+        let end = r.first + r.total.len().to_i64()
+        let total: Vec<i64> = []
+        let any = false
+        for s in from..end {
+            let x = r.total[(s - r.first).to_u64()].to_i64()
+            if is_ours(x) { any = true }
+            total.push(if is_ours(x) { x } else { -1i64 })
+        }
+        if any { out.push(CachedLoad { machine: r.machine.clone(), first: from, total: move total }) }
+    }
+    if out.is_empty() { return "" }
+    std.json.encode(Cached { v: CACHE_V, step_ms: STEP_MS, loads: move out })
+}
+
+/// Takes what `write_cache` wrote, as far as it is from the hour before `now_ms`. A text that isn't
+/// that changes nothing. The time up to now stays a hole.
+pub fn Tracks.read_cache(mut t: Tracks, text: str, now_ms: i64) {
+    let last = step_of(now_ms)
+    t.began = last
+    if text.is_empty() || text.len() > CACHE_BYTES { return }
+    let c = try { std.json.decode<Cached>(text)? } catch { std.json.Bad { .. } => return }
+    if c.v != CACHE_V || c.step_ms != STEP_MS { return }
+    let oldest = last - HOUR_STEPS + 1
+    for l in c.loads {
+        // So far away that sums with it could overflow.
+        if l.first < 0 || l.first > last || l.total.len() > KEPT_STEPS { continue }
+        for i in 0..l.total.len() {
+            let s = l.first + i.to_i64()
+            if s < oldest || s > last || !is_ours(l.total[i]) { continue }
+            let at = if t.open(l.machine, s) is .Some(at) { at } else { break }
+            if t.all[at].reach(s) { t.all[at].total[(s - t.all[at].first).to_u64()] = l.total[i].to_i32() }
+        }
+    }
+    t.rev += 1
+}
+
+/// Where the file lies, or nothing when it can't be told whose it would be.
+pub fn cache_folder(home: str, app: str) -> str {
+    if !home.starts_with("/") || !is_plain_name(app) || app.starts_with(".") { return "" }
+    "$home/Library/Caches/$app"
+}
+
+/// The text of the file. Anything but a plain file of a sane size is no text.
+pub fn load_cache(folder: str) -> str needs { std.sys.Fs } {
+    if folder.is_empty() { return "" }
+    let path = "$folder/$FILE_NAME"
+    let bytes = std.bytes.Bytes.new()
+    try {
+        let st = std.sys.Fs.stat(path)?
+        if st.kind != std.sys.FileKind.File || st.len > CACHE_BYTES { return "" }
+        std.sys.Fs.read_into(path, mut bytes)?
+    } catch { std.sys.IoError { .. } => return "" }
+    try { bytes.view_of().to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// Replaces the file as a whole: a new one is written beside it and takes its name. Only the owner
+/// can read it. False when that didn't work; the old one is still there then.
+pub fn save_cache(folder: str, text: str) -> bool needs { std.sys.Fs } {
+    if folder.is_empty() || text.is_empty() || text.len() > CACHE_BYTES { return false }
+    // It is there already, except for the first time.
+    let _ = try std.sys.Fs.create_dir_mode(folder, OWNER_ONLY_DIR)
+    let f = try { std.sys.AtomicFile.create("$folder/$FILE_NAME", OWNER_ONLY)? } catch { std.sys.IoError { .. } => return false }
+    let wrote = (try f.write_all(std.bytes.of_str(text))) is .Ok(_)
+    if !wrote { f.abort(); return false }
+    (try f.commit()) is .Ok(_)
+}

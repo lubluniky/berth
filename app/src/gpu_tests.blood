@@ -1,0 +1,199 @@
+namespace berthapp
+
+priv fn gpu(id: str) -> Gpu {
+    Gpu {
+        id: id.clone(), type: "RTX 4090", count: 1.0, agent: "docs-check", client: "desk", state: "busy", image: "some/image", disk_gb: 50.0
+        created_ms: NOW - 5_100_000, expires_ms: NOW + 1_800_000, cost_per_hour: 0.69, spent: 0.985, last_seen_ms: NOW - 12_000
+    }
+}
+
+priv fn with_gpus(move gpus: Vec<Gpu>, move ws: Vec<GpuWarning>) -> App {
+    app_of(Snapshot { time_ms: NOW, machines: [mac("desk", true), mac("laptop", false), server("bear", "online")], jobs: [job("bear-1")], gpus: move gpus, gpu_warnings: move ws })
+}
+
+priv fn mapped(a: App) -> MapScreen { map_screen(a, last_of(a)) }
+
+priv fn three() -> Vec<Gpu> {
+    let (two, odd) = (gpu("gpu-two"), Gpu { id: "gpu-odd", state: "napping" })
+    two.client = "laptop"
+    two.count = 2.0
+    two.state = "idle"
+    two.cost_per_hour = 3.0
+    two.spent = 10.0
+    [gpu("gpu-one"), move two, move odd]
+}
+
+priv fn cards(m: MapScreen) -> Vec<Chip> { [c.clone() for c in m.chips if c.card is .Some(_)] }
+
+/// Every word of the first card.
+priv fn card_words(g: Gpu) -> str {
+    let m = mapped(with_gpus([g.clone()], []))
+    let c = cards(m)[0].clone()
+    if c.card is .Some(x) { "${c.name}|${x.state}|${x.price}|${x.who}|${x.spent}|${x.until}" } else { "" }
+}
+
+test "a line of berth without rented machines, with null and with none of the fields is the same" {
+    for tail in ["", ",\"gpus\":null,\"gpu_warnings\":null", ",\"gpus\":[],\"gpu_warnings\":[]"] {
+        let s = (try parse_line(std.bytes.of_str("{\"schema\":1,\"time_ms\":5$tail}"))).ok() ?? Snapshot { time_ms: 1 }
+        assert s.time_ms == 5 && s.gpus.is_empty() && s.gpu_warnings.is_empty()
+    }
+}
+
+test "what berth tells about a rented machine is read, unknown fields are skipped, missing ones are unknown" {
+    let text = "{\"schema\":1,\"time_ms\":5,\"gpus\":[{\"id\":\"gpu-a\",\"type\":\"L4\",\"count\":2,\"cost_per_hour\":0.4,\"spent\":0,\"color\":[1,{}]},{}],\"gpu_warnings\":[{\"code\":\"day\",\"text\":\"x\",\"n\":1}]}"
+    let s = (try parse_line(std.bytes.of_str(text))).ok() ?? Snapshot {}
+    assert s.gpus.len() == 2 && s.gpus[0].count == 2.0 && s.gpus[0].spent == 0.0 && s.gpu_warnings[0].code == "day"
+    assert price_words(.Ru, s.gpus[0]) == "$$0,40 в час" && price_words(.Ru, s.gpus[1]) == "цена неизвестна" && gpu_name(.Ru, s.gpus[1], 24) == "карта ?"
+}
+
+test "without rented machines nothing on the screen is about them" {
+    let a = with_gpus([], [])
+    let s = screen(a)
+    assert s.gpus.is_empty() && s.gpu_notes.is_empty() && s.trouble is .None
+    let m = mapped(a)
+    assert cards(m).is_empty() && m.chips[m.chips.len() - 1].role == "видеокарты, по желанию" && m.chips[m.chips.len() - 1].dashed
+}
+
+test "one rented machine: a node, a wire from its mac, a line of money" {
+    let a = with_gpus([gpu("gpu-one")], [])
+    assert screen(a).gpus == "1 машина, $$0,69 в час, потрачено ~$$0,99"
+    let m = mapped(a)
+    assert cards(m).len() == 1 && none_overlap(rects_of(m)) && card_words(gpu("gpu-one")) == "1 × RTX 4090|работает|$$0,69|docs-check с desk|~$$0,99|14:43, через 30 мин"
+    let wires: Vec<Cord> = [c.clone() for c in m.cords if c.target == Target.Gpu("gpu-one")]
+    assert wires.len() == 1 && wires[0].kind == WireKind.Work
+    let (from, to) = (wires[0].path[0], wires[0].path[wires[0].path.len() - 1])
+    let (desk, node) = (m.chips[0].rect, cards(m)[0].rect)
+    assert wires[0].hue == GPU_HUE && from.x == desk.x + desk.w && from.y > desk.y && from.y < desk.y + desk.h && to.x == node.x && to.y > node.y && to.y < node.y + node.h
+    // It stands where the quiet tile of its cloud was, under the server, and as wide as one.
+    let bear = chip_named(m, "bear").rect
+    assert node.x == bear.x && node.y > bear.y + bear.h && [1u64 for c in m.chips if c.key == RUNPOD_KEY].is_empty() && m.cords.len() > 1
+}
+
+test "three machines stand apart, each with the wire of its own mac, and one without a mac has none" {
+    let a = with_gpus(three(), [])
+    let m = mapped(a)
+    assert cards(m).len() == 3 && none_overlap(rects_of(m))
+    let targets: Vec<Target> = [c.target.clone() for c in m.cords if c.target is .Gpu(_)]
+    assert targets == [Target.Gpu("gpu-one"), Target.Gpu("gpu-two")]
+    assert screen(a).gpus == "3 машины, $$3,69 в час и 1 с неизвестной ценой, потрачено больше $$10,99, простаивает 1"
+    assert card_words(Gpu { id: "gpu-odd", state: "napping" }) == "карта ?|неизвестно|неизвестна|кто взял, неизвестно|?|неизвестно когда"
+}
+
+test "whoever has rented a machine and isn't in the list gets a node" {
+    let g = gpu("gpu-one")
+    g.client = "stranger"
+    let m = mapped(with_gpus([move g], []))
+    assert chip_named(m, "stranger").small && [1u64 for c in m.cords if c.target == Target.Gpu("gpu-one")].len() == 1
+}
+
+test "the end of a machine is told as it is known" {
+    let g = gpu("gpu-one")
+    g.expires_ms = NOW - 5
+    assert gpu_until(.Ru, g, NOW, 0) == "срок вышел"
+    g.expires_ms = 0
+    assert gpu_until(.Ru, g, NOW, 0) == "неизвестно когда"
+    g.state = "stopped"
+    assert gpu_until(.Ru, g, NOW, 0) == "скоро" && gpu_state(.Ru, g) == "остановлена"
+    for bad in [-1.0f64, 0.0 / 0.0, 1.0e300] { assert Lang.Ru.dollars(bad) == "$$?" }
+    assert Lang.Ru.dollars(0.0) == "$$0,00" && Lang.Ru.dollars(12.345) == "$$12,35"
+}
+
+test "warnings are words of the app on both pictures, the costliest first, each once" {
+    let ws: Vec<GpuWarning> = [
+        GpuWarning { code: "old", gpu: "gpu-one" }, GpuWarning { code: "what", gpu: "" }, GpuWarning { code: "stray", gpu: "berth-x\u{1b}[31m (p1)" }
+        GpuWarning { code: "day", gpu: "" }, GpuWarning { code: "day", gpu: "" }
+    ]
+    let a = with_gpus([gpu("gpu-one")], move ws)
+    let s = screen(a)
+    a.on(.Show(.Map))
+    assert s.gpu_notes == screen(a).gpu_notes && s.gpu_notes.len() == 4 && s.trouble is .None
+    assert s.gpu_notes[0].starts_with("у Runpod есть berth-x") && s.gpu_notes[0].starts_with("у Runpod есть ") && !std.text.contains(s.gpu_notes[0], "\u{1b}")
+    assert s.gpu_notes[1] == "за сутки на видеокарты ушло больше $$25" && s.gpu_notes[2] == "gpu-one взята больше суток назад и всё ещё стоит денег"
+    assert s.gpu_notes[3].starts_with("berth предупреждает")
+    for code in ["day", "balance", "balance_old", "trouble", "watch", "silent", "old", "low_util", "stray", "book"] {
+        assert !std.text.contains(gpu_notes(.Ru, [GpuWarning { code: code.clone(), gpu: "" }])[0], "не знает")
+    }
+    // The book can't be read: no machines, and still a warning.
+    assert screen(with_gpus([], [GpuWarning { code: "book", gpu: "" }])).gpu_notes.len() == 1
+}
+
+test "the panel tells the command that deletes the machine, and no other way" {
+    let a = with_gpus(three(), [])
+    a.on(.Show(.Map))
+    a.spot = .Gpu("gpu-two")
+    let l = screen(a).low
+    assert l.about == About.Gpu && l.title == "2 × RTX 4090" && l.state == "простаивает" && l.terminal == "berth gpu rm gpu-two --human"
+    assert l.offer == Offer.Nothing && !l.can_stop && fact_of(l, "Загрузка") == "? карта не сообщает" && fact_of(l, "Кто") == "docs-check с laptop"
+    // An id that isn't one never becomes a command.
+    for bad in ["--human", "a; rm -rf ~", "", "x$$(id)"] {
+        let b = with_gpus([gpu(bad)], [])
+        b.spot = .Gpu(bad.clone())
+        assert screen(b).low.terminal.is_empty()
+    }
+    // Deleted meanwhile.
+    a.next(Snapshot { time_ms: NOW + 2000, machines: [mac("desk", true)] })
+    assert screen(a).low.about == About.Nothing
+}
+
+test "a node of a machine that is gone leaves its place on an arranged map" {
+    let a = with_gpus([gpu("gpu-one")], [])
+    a.map.look = .Map
+    a.map.places = [Place { key: "m:desk", x: 0.0, y: 900.0 }]
+    a.settle()
+    assert find_place(a.map.places, "g:gpu-one") is .Some(_) && none_overlap(rects_of(map_of(a)))
+    a.next(Snapshot { time_ms: NOW + 2000, machines: [mac("desk", true)] })
+    assert find_place(a.map.places, "g:gpu-one") is .None && find_place(a.map.places, "m:desk") is .Some(_)
+}
+
+priv fn measured(cards: Vec<GpuMeter>) -> Gpu {
+    let g = gpu("gpu-one")
+    g.cards = .Some(cards.clone())
+    g.cards_ms = NOW - 20_000
+    g
+}
+
+priv fn pro() -> GpuMeter { GpuMeter { util_pct: 97.0, mem_used_mb: 11_481.0, mem_total_mb: 97_887.0, temp_c: 64.0, power_w: 412.5, power_limit_w: 600.0 } }
+
+test "a card tells its load, its memory in cells of a gigabyte, its heat and its power" {
+    let m = meter_of(.Ru, measured([pro()]), NOW)
+    assert m.fills == [97u64] && m.load == "97 %" && m.mem == "11,2 из 96 ГБ" && m.used == 11 && m.cells == 96 && m.gig == 1 && m.warmth() == "64 °C, 413 из 600 Вт"
+    let a = with_gpus([measured([pro()])], [])
+    let c = cards(mapped(a))[0].clone()
+    assert c.rect.w == GPU_W && c.rect.h == gpu_shape(1, 96).h && none_overlap(rects_of(mapped(a)))
+    a.spot = .Gpu("gpu-one")
+    let l = screen(a).low
+    assert fact_of(l, "Загрузка") == "97 % " && fact_of(l, "Память") == "11,2 из 96 ГБ " && fact_of(l, "Нагрев") == "64 °C " && fact_of(l, "Мощность") == "413 из 600 Вт "
+}
+
+test "several cards: a cell for each, the mean load, all their memory" {
+    let (one, two) = (pro(), pro())
+    two.util_pct = 3.0
+    two.temp_c = 71.0
+    let m = meter_of(.Ru, measured([one.clone(), move two]), NOW)
+    assert m.fills == [97u64, 3u64] && m.load == "в среднем 50 %" && m.mem == "22,4 из 191 ГБ" && m.cells == 191 && m.heat == "71 °C"
+    let eight = meter_of(.Ru, measured([one.clone() for _i in 0..8u64]), NOW)
+    assert eight.fills.len() == 8 && eight.gig == 2 && eight.cells == 382 && eight.used == 45
+}
+
+test "what a card doesn't tell, and what is too old, is unknown and not zero" {
+    let m = meter_of(.Ru, measured([GpuMeter { mem_total_mb: 16_384.0 }]), NOW)
+    assert m.load == "?" && m.mem == "? из 16 ГБ" && m.used == 0 && m.cells == 16 && m.warmth().is_empty()
+    let old = measured([pro()])
+    old.cards_ms = NOW - 400_000
+    let o = meter_of(.Ru, old, NOW)
+    assert o.load == "?" && o.mem == "? из 96 ГБ" && o.cells == 96 && o.used == 0 && o.warmth().is_empty()
+    let empty = meter_of(.Ru, measured([GpuMeter { util_pct: 0.0, mem_used_mb: 4.0, mem_total_mb: 97_887.0 }]), NOW)
+    assert empty.load == "0 %" && empty.used == 0 && empty.mem == "0,0 из 96 ГБ"
+    let none = meter_of(.Ru, gpu("gpu-one"), NOW)
+    assert none.load == "?" && none.mem == "?" && none.cells == 0 && none.fills.len() == 1
+    let odd = meter_of(.Ru, measured([GpuMeter { util_pct: 1.0e300, mem_used_mb: 0.0 / 0.0, mem_total_mb: -5.0, temp_c: 1.0e9, power_w: 1.0e200 }]), NOW)
+    assert odd.load == "?" && odd.mem == "?" && odd.warmth().is_empty()
+}
+
+test "the numbers of the cards are read from a line of berth" {
+    let text = "{\"schema\":1,\"time_ms\":5,\"gpus\":[{\"id\":\"gpu-a\",\"cards\":[{\"util_pct\":7,\"mem_used_mb\":1.5,\"new\":1},{}],\"cards_ms\":4},{\"cards\":null}]}"
+    let s = (try parse_line(std.bytes.of_str(text))).ok() ?? Snapshot {}
+    let none: Vec<GpuMeter> = []
+    let l = s.gpus[0].cards ?? none
+    assert s.gpus.len() == 2 && l.len() == 2 && l[0].util_pct == 7.0 && l[1].util_pct == -1.0 && s.gpus[0].cards_ms == 4 && s.gpus[1].cards is .None
+}

@@ -1,0 +1,324 @@
+/// The lower part of the window: everything about the chosen job, machine or waiting job. With
+/// nothing chosen, the lists of what runs, waits and is over.
+namespace berthapp
+
+@derive(Copy, Eq)
+pub enum Offer { Nothing, Drain, Undrain, Forget }
+
+/// One line of the process table.
+@derive(Eq)
+pub struct ProcRow {
+    pub pid: str
+    pub core: str
+    pub cpu: str
+    /// Thousandths of the longest bar.
+    pub bar: u64
+    pub mem: str
+    pub time: str
+    pub depth: u64
+    pub command: str
+}
+
+/// A job in a list.
+@derive(Eq)
+pub struct Row {
+    pub id: str
+    pub name: str
+    pub hue: u64
+    pub who: str
+    pub what: str
+    /// When it ended, for one that is over.
+    pub clock: str
+    pub time: str
+    pub bad: bool
+}
+
+@derive(Copy, Eq)
+pub enum About { Nothing, Job, Past, Machine, Waiting, Gpu }
+
+@derive(Eq)
+pub struct Low {
+    pub lang: Lang = .En
+    pub about: About = .Nothing
+    /// What messages about it carry.
+    pub id: str = ""
+    pub title: str = ""
+    pub hue: u64 = NO_HUE
+    pub state: str = ""
+    pub bad: bool = false
+    pub command: str = ""
+    pub can_stop: bool = false
+    pub stopping: bool = false
+    pub offer: Offer = .Nothing
+    pub busy: bool = false
+    pub facts: Vec<Fact> = []
+    /// Ready for a terminal.
+    pub terminal: str = ""
+    pub terminal_note: str = ""
+    pub procs: Vec<ProcRow> = []
+    /// Instead of the table, or under it.
+    pub procs_note: str = ""
+    pub log: Vec<str> = []
+    pub log_note: str = ""
+    pub log_follow: bool = true
+    pub wide_log: bool = false
+    /// The list of the chosen machine, or of the whole fleet.
+    pub jobs: Vec<Row> = []
+    pub queue: Vec<Row> = []
+    pub past: Vec<Row> = []
+}
+
+fn put(mut into: Vec<Fact>, label: str, move text: str, move rest: str) {
+    if !text.is_empty() || !rest.is_empty() { into.push(Fact { label: label.clone(), text: move text, rest: move rest }) }
+}
+
+priv fn put_who(mut into: Vec<Fact>, a: App, agent: str, client: str, machine: str, project: str) {
+    let l = a.lang
+    let by = clean(agent, 28)
+    if by.is_empty() { put(mut into, l.who(), who(a, "", client, machine), "") } else { put(mut into, l.who(), by, from_where(a, client, machine)) }
+    let p = project_name(project)
+    if p.is_empty() { put(mut into, l.project(), "", l.no_project()) } else { put(mut into, l.project(), p, "") }
+}
+
+priv fn put_cores(mut into: Vec<Fact>, a: App, cpus: str, cpu: f64, machine: str) {
+    let known = read_cpus(cpus)
+    put(mut into, a.lang.cores_title(), if known.is_empty() { a.lang.num(cpu) } else { cpu_words(known) }, a.lang.on(a.called(machine, 20)))
+}
+
+priv fn job_row(j: Job, a: App, s: Snapshot) -> Row {
+    let from = if j.started_ms > 0 { j.started_ms } else { j.created_ms }
+    let lost = lost_since(j, s) is .Some(_)
+    Row {
+        id: j.id.clone(), name: short_id(j.id, j.machine), hue: a.hue_of(j.project), who: who(a, j.agent, j.client, j.machine)
+        what: if j.command.is_empty() { a.lang.holds_place() } else { command_of(j.command) }
+        clock: ""
+        time: if lost { a.lang.no_link() } else if from > 0 { lasted_short(a.lang, s.time_ms - from) } else { "" }, bad: lost || !j.error.is_empty()
+    }
+}
+
+/// Whole seconds: this one changes with every snapshot.
+priv fn lasted_short(l: Lang, ms: i64) -> str { if ms < 9950 { l.seconds(if ms > 0 { ms.to_u64() / 1000 } else { 0 }) } else { l.lasted(ms) } }
+
+priv fn past_row(p: Past, a: App) -> Row {
+    let bad = is_failure(p.result)
+    Row {
+        id: p.id.clone(), name: short_id(p.id, p.machine), hue: a.hue_of(p.project), who: who(a, p.agent, p.client, p.machine), what: command_of(p.command)
+        clock: clock(p.finished_ms, a.zone_s, false), time: if bad { ended(a.lang, p) } else { a.lang.lasted(p.duration_ms) }, bad
+    }
+}
+
+/// `exit 1`, `crash`, `exit 137`, `stopped`.
+pub fn ended(l: Lang, p: Past) -> str { l.ended(p.result, code_of(p), !p.crash.is_empty()) }
+
+/// A job that ran out of memory was killed, whatever the agent knows about its end.
+priv fn code_of(p: Past) -> i64 { if p.result == "oom" && p.exit_code == 0 { 137 } else { p.exit_code } }
+
+priv fn waiting_row(q: Waiting, a: App, now_ms: i64) -> Row {
+    Row {
+        id: q.request_id.clone(), name: a.lang.cores(q.cpu), hue: a.hue_of(q.project), who: who(a, q.agent, q.client, awaited(q)), what: command_of(q.command)
+        clock: ""
+        time: a.lang.waits(if q.since_ms > 0 { a.lang.span(now_ms - q.since_ms) } else { "" }), bad: false
+    }
+}
+
+/// A job that prints nothing is told from an output that is still on its way by the time it takes.
+priv const LOG_PATIENCE_NS: u64 = 4_000_000_000
+
+priv fn log_words(a: App) -> str {
+    let l = a.lang
+    match a.log.phase {
+        .Opening => if a.now_ns < a.log.since_ns + LOG_PATIENCE_NS || a.job is .None { l.log_opening() } else { l.log_empty() }
+        .Live => if a.log.lines.is_empty() { l.log_empty() } else if a.log.cut { l.log_cut() } else { "" }
+        .Closed => if a.log.lines.is_empty() { l.log_none() } else if a.log.cut { l.log_cut() } else { "" }
+        .Failed => l.log_failed()
+    }
+}
+
+priv fn proc_rows(l: Lang, ps: Vec<Process>) -> Vec<ProcRow> {
+    let most = 100.0f64
+    for p in ps { if p.cpu_pct > most && p.cpu_pct < 1.0e6 { most = p.cpu_pct } }
+    let deep = depths(ps)
+    let out: Vec<ProcRow> = []
+    for i in 0..ps.len() {
+        let p: view Process = ps[i]
+        out.push(ProcRow {
+            pid: "${p.pid}", core: if p.core >= 0 && p.core < 4096 { "${p.core}" } else { "" }
+            cpu: l.percent((if p.cpu_pct > 0.0 && p.cpu_pct < 1.0e6 { p.cpu_pct + 0.5 } else { 0.0f64 }).to_u64()), bar: if p.cpu_pct >= 1.0 { share(p.cpu_pct, most) } else { 0 }
+            mem: l.amount(p.rss_mb), time: age_of(l, p.seconds), depth: deep[i], command: command_of(p.command)
+        })
+    }
+    out
+}
+
+priv fn age_of(l: Lang, s: f64) -> str {
+    let x: i64 = if s > 0.0 && s < 1.0e9 { s.to_i64() } else { 0 }
+    if x < 100 { l.seconds(x.to_u64()) } else { l.span(x * 1000) }
+}
+
+priv fn job_low(mut out: Low, a: App, j: Job, s: Snapshot, stale: bool) {
+    let l = a.lang
+    let lost = lost_since(j, s)
+    let now = known_until(j, s)
+    let from = if j.started_ms > 0 { j.started_ms } else { j.created_ms }
+    out.about = .Job
+    out.id = j.id.clone()
+    out.title = short_id(j.id, j.machine)
+    out.hue = a.hue_of(j.project)
+    out.command = if j.command.is_empty() { l.holds_without() } else { command_of(j.command) }
+    let runs = if from > 0 { lasted_short(l, now - from) } else { "" }
+    out.state = match j.state {
+        "running" => l.runs(runs)
+        "creating" => l.starting()
+        "idle" => l.waits_command()
+        "removing" => l.leaving()
+        _ => l.state_unknown()
+    }
+    if lost is .Some(t) { out.state = l.job_lost(l.ago(s.time_ms, t)); out.bad = true }
+    if !j.error.is_empty() { out.state = clean(j.error, 80); out.bad = true }
+    put_who(mut out.facts, a, j.agent, j.client, j.machine, j.project)
+    put_cores(mut out.facts, a, j.cpus, j.cpu, j.machine)
+    put(mut out.facts, l.load(), l.hundredth(j.cpu_used), l.of_cores(j.cpu))
+    put(mut out.facts, l.memory(), l.amount(j.mem_used_mb), l.out_of(l.amount(j.mem_mb)))
+    if from > 0 { put(mut out.facts, l.began(), clock(from, a.zone_s, true), "") }
+    put(mut out.facts, l.disk_title(), l.amount(j.disk_used_mb), "${l.of_gb(l.num(j.disk_gb))}${if j.files == "memory" { l.in_memory() } else { "" }}")
+    if j.expires_ms > s.time_ms { put(mut out.facts, l.kept_until(), clock(j.expires_ms, a.zone_s, true), l.more_time(l.lasted(j.expires_ms - s.time_ms))) }
+    if is_plain_name(j.id) { out.terminal = "berth logs ${j.id} --follow" }
+    out.can_stop = !stale && is_plain_name(j.id) && j.state != "removing"
+    out.procs = proc_rows(l, a.procs.list)
+    out.procs_note = match a.procs.phase {
+        .Live => if a.procs.more > 0 { l.and_more(a.procs.more) } else if out.procs.is_empty() { l.no_processes() } else { "" }
+        .Absent => l.no_table()
+        .Opening => l.wait_table()
+        .Idle => ""
+    }
+}
+
+priv fn past_low(mut out: Low, a: App, p: Past) {
+    let l = a.lang
+    out.about = .Past
+    out.id = p.id.clone()
+    out.title = short_id(p.id, p.machine)
+    out.hue = a.hue_of(p.project)
+    out.command = command_of(p.command)
+    out.bad = is_failure(p.result)
+    out.state = l.result(p.result, code_of(p), !p.crash.is_empty())
+    put_who(mut out.facts, a, p.agent, p.client, p.machine, p.project)
+    put_cores(mut out.facts, a, p.cpus, p.cpu, p.machine)
+    if p.cpu_seconds > 0.0 && p.duration_ms > 0 { put(mut out.facts, l.load(), l.hundredth(p.cpu_seconds * 1000.0 / p.duration_ms.to_f64()), l.of_cores(p.cpu)) }
+    if p.mem_peak_mb > 0.0 { put(mut out.facts, l.memory(), l.amount(p.mem_peak_mb), l.peak(l.amount(p.mem_mb))) }
+        else { put(mut out.facts, l.memory(), "", l.limit(l.amount(p.mem_mb))) }
+    if p.started_ms > 0 { put(mut out.facts, l.began(), clock(p.started_ms, a.zone_s, true), "") }
+    put(mut out.facts, l.finished(), clock(p.finished_ms, a.zone_s, true), l.took(l.lasted(p.duration_ms)))
+    if p.cpu_seconds > 0.0 { put(mut out.facts, "CPU", l.tenth(p.cpu_seconds), l.core_seconds()) }
+    if is_plain_name(p.id) { out.terminal = "berth logs ${p.id}" }
+    out.procs_note = l.over_at(clock(p.finished_ms, a.zone_s, true))
+    if p.result == "failed" && !p.crash.is_empty() { out.procs_note = "${out.procs_note} ${l.crash_note(clean(p.crash, 48))}" }
+    if p.result == "oom" { out.procs_note = "${out.procs_note} ${l.oom_note(l.amount(p.mem_mb))}" }
+}
+
+priv fn machine_low(mut out: Low, a: App, m: Machine, s: Snapshot) {
+    let l = a.lang
+    let server = is_server(m)
+    out.about = .Machine
+    out.id = m.name.clone()
+    out.title = name_of(m, 32)
+    let bad = ailment(l, m, s, a.zone_s)
+    out.state = if bad.is_empty() { l.role(role_of(m)) } else { "${l.role(role_of(m))}, $bad" }
+    out.bad = !bad.is_empty()
+    let old = !knows_load(m)
+    let lost = m.state == "offline"
+    out.command = if lost { last_words_of(l, m, s) } else if is_watched(m) { l.only_watched() }
+        else if !server { l.mac_does() }
+        else if m.state == "pressured" { l.is_pressed() }
+        else if m.state == "draining" { l.is_draining() } else { l.takes_jobs() }
+    let unknown = if old { "?" } else { "" }
+    put(mut out.facts, l.load(), if old { unknown.clone() } else { l.hundredth(m.cpu_used) }, l.of_cores(m.cpu_total))
+    put(mut out.facts, l.memory(), if old { unknown.clone() } else { l.amount(m.mem_used_mb) }, l.out_of(l.amount(m.mem_total_mb)))
+    put(mut out.facts, l.disk_title(), if old { unknown } else { l.disk(m.disk_used_gb) }, l.out_of(l.disk(m.disk_total_gb)))
+    let own = m.disk_store_gb + m.disk_tasks_gb
+    if own > 0.0 {
+        put(mut out.facts, "", l.num(left(m.disk_used_gb, own)), l.disk_system())
+        put(mut out.facts, "", l.num(m.disk_store_gb), l.disk_caches())
+        put(mut out.facts, "", l.num(m.disk_tasks_gb), l.disk_jobs())
+    }
+    if server {
+        put(mut out.facts, l.booked_title(), l.num(m.cpu_reserved), l.of_cores(m.cpu_limit))
+        put(mut out.facts, "", whole_gb(m.mem_reserved_mb), l.of_gb(whole_gb(m.mem_limit_mb)))
+        if !lost {
+            let (c, b) = room_of(m)
+            put(mut out.facts, l.free(), l.num(c), l.core_word((c + 0.5).to_u64()))
+            put(mut out.facts, "", whole_gb(b), l.gb())
+        }
+    }
+    if m.latency_ms > 0.0 && !lost { put(mut out.facts, l.ping(), "${(m.latency_ms + 0.5).to_u64()}", l.ms()) }
+    if m.boot_ms > 0 && m.boot_ms < s.time_ms && !lost { put(mut out.facts, l.up_title(), l.span(s.time_ms - m.boot_ms), l.since_clock(clock(m.boot_ms, a.zone_s, false))) }
+    for j in s.jobs { if j.machine == m.name && out.jobs.len() < JOBS_MAX { out.jobs.push(job_row(j, a, s)) } }
+    for p in s.history { if p.machine == m.name && out.past.len() < PAST_MAX { out.past.push(past_row(p, a)) } }
+    out.busy = if a.doing is .Some(d) { d.target == m.name && d.verb != Verb.Stop } else { false }
+    out.offer = if !server || lost || !is_plain_name(m.name) { .Nothing } else if m.state == "draining" { .Undrain } else { .Drain }
+}
+
+priv fn waiting_low(mut out: Low, a: App, q: Waiting, s: Snapshot) {
+    let l = a.lang
+    out.about = .Waiting
+    out.id = q.request_id.clone()
+    out.title = l.waits("")
+    out.hue = a.hue_of(q.project)
+    out.state = if q.since_ms > 0 { l.span(s.time_ms - q.since_ms) } else { "" }
+    out.command = command_of(q.command)
+    put_who(mut out.facts, a, q.agent, q.client, awaited(q), q.project)
+    put(mut out.facts, l.cores_title(), l.num(q.cpu), l.needed())
+    put(mut out.facts, l.memory(), l.amount(q.mem_mb), l.needed())
+    if q.since_ms > 0 { put(mut out.facts, l.since(), clock(q.since_ms, a.zone_s, true), "") }
+    if q.machines is .Some(ms) {
+        for i in 0..ms.len() { if i < 4 { put(mut out.facts, if i == 0 { l.fits() } else { "" }, a.called(ms[i], 24), if i == 3 && ms.len() > 4 { l.and_more(ms.len() - 4) } else { "" }) } }
+    }
+    out.procs_note = l.will_start()
+}
+
+/// Over a command for the terminal: what a click does, or that it is done.
+fn terminal_words(a: App) -> str { if a.now_ns < a.copied_until_ns { a.lang.copied() } else if a.over_copy { a.lang.click_to_copy() } else { a.lang.terminal() } }
+
+pub fn low_of(a: App, s: Snapshot, stale: bool) -> Low {
+    let out = Low { lang: a.lang }
+    if a.job is .Some(j) {
+        if find_job(s, j.id) is .Some(_) { job_low(mut out, a, j, s, stale) }
+            else if find_past(s, j.id) is .Some(p) { past_low(mut out, a, p) }
+            else { job_low(mut out, a, j, s, stale); out.state = a.lang.job_over(); out.can_stop = false; out.procs_note = "" }
+    } else if a.past is .Some(p) { past_low(mut out, a, p) }
+    if out.about != About.Nothing {
+        out.log = a.log.lines.clone()
+        out.log_note = log_words(a)
+        out.terminal_note = terminal_words(a)
+        out.log_follow = a.log.follow
+        out.wide_log = a.wide_log
+        out.stopping = if a.doing is .Some(d) { d.verb == Verb.Stop && d.target == out.id } else { false }
+        return out
+    }
+    match a.spot {
+        .Machine(name) => {
+            for m in s.machines { if m.name == name { machine_low(mut out, a, m, s) } }
+            if out.about == About.Nothing {
+                for g in a.feed.gone {
+                    if g.name != name { continue }
+                    out.about = .Machine
+                    out.id = g.name.clone()
+                    out.title = shown_name(g.name, g.label, 32)
+                    out.state = a.lang.gone()
+                    out.bad = true
+                    out.command = a.lang.gone_note(a.lang.ago(s.time_ms, g.since_ms))
+                    out.offer = .Forget
+                }
+            }
+        }
+        .Waiting(id) => for q in s.queue { if q.request_id == id { waiting_low(mut out, a, q, s) } }
+        .Gpu(id) => if find_gpu(s, id) is .Some(g) { gpu_low(mut out, a, g, s) }
+        .Nothing => {}
+    }
+    if out.about == About.Nothing {
+        for j in s.jobs { if out.jobs.len() < JOBS_MAX { out.jobs.push(job_row(j, a, s)) } }
+        for q in s.queue { if out.queue.len() < JOBS_MAX { out.queue.push(waiting_row(q, a, s.time_ms)) } }
+        for p in s.history { if out.past.len() < PAST_MAX { out.past.push(past_row(p, a)) } }
+    }
+    out
+}

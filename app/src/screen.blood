@@ -1,0 +1,374 @@
+/// Everything the window shows, as plain words and numbers. `screen` is a pure function of the
+/// app's state, and the window is drawn again only when its answer changes.
+namespace berthapp
+
+const JOBS_MAX: u64 = 100
+const MACHINES_MAX: u64 = 60
+/// Finished jobs in the list of the lower part.
+const PAST_MAX: u64 = 100
+/// A job that has waited this long is worth a word at the top.
+priv const LONG_WAIT_MS: i64 = 600_000
+/// A mac that is on the network speaks up at least this often.
+priv const MAC_QUIET_MS: i64 = 60_000
+/// A watched machine is read every 10 seconds, and a lost connection takes a few more.
+priv const WATCH_QUIET_MS: i64 = 40_000
+priv const HOUR_MS: i64 = 3_600_000
+
+/// The three kinds of machines the whole fleet is made of.
+@derive(Copy, Eq)
+pub enum Group { Servers, Spares, Macs }
+
+/// `text` is the number that matters, `rest` what it is out of.
+@derive(Eq)
+pub struct Fact { pub label: str, pub text: str, pub rest: str }
+
+/// A piece of a big number: a number or the word after it.
+@derive(Eq)
+pub struct Bit { pub text: str, pub big: bool }
+
+/// A number of the whole fleet.
+@derive(Eq)
+pub struct Figure {
+    pub label: str
+    pub bits: Vec<Bit>
+    /// The line under it, and the same in fewer words for a narrow window.
+    pub sub: str
+    pub short: str
+    pub wide: bool
+}
+
+@derive(Eq)
+pub struct Named { pub name: str, pub hue: u64 }
+
+/// What is wrong with the fleet or with the numbers themselves.
+@derive(Eq)
+pub struct Alarm { pub title: str, pub text: str, pub can_retry: bool }
+
+@derive(Eq)
+pub struct Ask { pub title: str, pub text: str }
+
+@derive(Eq)
+pub struct Toast { pub good: bool, pub text: str }
+
+@derive(Eq)
+pub struct Screen {
+    pub lang: Lang = .En
+    pub light: bool = false
+    pub zone_s: i64 = 0
+    pub trouble: Option<Alarm> = .None
+    /// The numbers are old and must look so.
+    pub stale: bool = false
+    pub has_data: bool = false
+    /// Instead of everything else, while there is no data.
+    pub title: str = ""
+    pub note: str = ""
+    /// The program that has to answer, when it matters which one that is.
+    pub path: str = ""
+    pub legend: Vec<Named> = []
+    pub figures: Vec<Figure> = []
+    /// Rented GPU machines in a line, nothing when there are none.
+    pub gpus: str = ""
+    /// What `berth` warns about them, a line each.
+    pub gpu_notes: Vec<str> = []
+    pub look: Look = .Overview
+    pub trace: Option<Trace> = .None
+    pub map: Option<MapScreen> = .None
+    pub low: Low = Low {}
+    pub ask: Option<Ask> = .None
+    pub toast: Option<Toast> = .None
+}
+
+fn is_server(m: Machine) -> bool { m.kind != "launcher" && !is_watched(m) }
+/// Only looked at: it never gets jobs, and there is nothing to press.
+fn is_watched(m: Machine) -> bool { m.kind == "watched" }
+fn is_spare(m: Machine) -> bool { is_watched(m) || (is_server(m) && m.class == "guest") }
+fn group_of(m: Machine) -> Group { if is_spare(m) { .Spares } else if is_server(m) { .Servers } else { .Macs } }
+fn name_of(m: Machine, max: u64) -> str { shown_name(m.name, m.label, max) }
+priv fn takes_jobs(m: Machine) -> bool { is_server(m) && m.state == "online" }
+
+fn left(limit: f64, booked: f64) -> f64 { if limit > booked { limit - booked } else { 0.0 } }
+
+/// Cores and memory that a new job can get on `m`.
+fn room_of(m: Machine) -> (f64, f64) {
+    if m.free is .Some(f) { (f.cpu, f.mem_mb) } else { (left(m.cpu_limit, m.cpu_reserved), left(m.mem_limit_mb, m.mem_reserved_mb)) }
+}
+
+/// What is wrong with a machine, in a few words, or nothing.
+fn complaint(l: Lang, m: Machine, s: Snapshot, zone_s: i64) -> str {
+    let name = name_of(m, 24)
+    // A mac that sleeps is no trouble. One that is up and says nothing is.
+    if group_of(m) == Group.Macs && m.state == "offline" { return if m.error_code == "silent" { l.is_silent(name, silent_words(l, m, s, zone_s)) } else { "" } }
+    if (is_server(m) || is_watched(m)) && m.state == "offline" { return if m.error_code == "denied" { l.refuses(name) } else { l.no_answer(name) } }
+    if m.state == "pressured" { return l.is_overloaded(name) }
+    if m.state != "offline" && share(m.disk_used_gb, m.disk_total_gb) >= 950 { return l.disk_ends(name) }
+    if m.state != "offline" && share(m.mem_used_mb, m.mem_total_mb) >= 970 { return l.memory_ends(name) }
+    ""
+}
+
+/// Why a machine is silent and when it was last heard.
+fn last_answer(l: Lang, m: Machine, s: Snapshot) -> str {
+    "${l.reason(m.error_code)}${if m.last_seen_ms <= 0 { l.last_answer_unknown() } else { l.last_answer(l.ago(s.time_ms, m.last_seen_ms)) }}"
+}
+
+/// The same, and what it was doing then.
+fn last_words_of(l: Lang, m: Machine, s: Snapshot) -> str {
+    let out = last_answer(l, m, s)
+    if m.last_seen_ms <= 0 || !is_server(m) { return out }
+    let n: u64 = 0
+    let first = ""
+    for j in s.jobs {
+        if j.machine != m.name { continue }
+        n += 1
+        if n == 1 { first = clean(command_of(j.command), 36) }
+    }
+    "$out. ${if n > 0 { l.was_running(first, n - 1) } else if knows_load(m) { l.had_no_jobs() } else { l.had_unknown() }}"
+}
+
+/// Whether `m` has been silent for longer than machines of its kind are.
+fn is_quiet(m: Machine, s: Snapshot) -> bool {
+    // Macs report seldom, and the one `berth` runs on can't be silent.
+    let patience = if is_watched(m) { WATCH_QUIET_MS } else if is_server(m) { s.interval_ms * STALE_AFTER + 1000 } else { MAC_QUIET_MS }
+    m.state != "offline" && !m.is_self && m.last_seen_ms > 0 && s.time_ms - m.last_seen_ms > patience
+}
+
+/// A command as one safe line, without the way to its program.
+fn command_of(c: str) -> str { clean(without_path(clean(c, 400)), 300) }
+
+/// The `client` of a job that was started on its own machine, not from a mac.
+pub const SELF_CLIENT: str = "root"
+
+/// Where a job of `machine` was started, to stand after the one who did it: `from desk`.
+fn from_where(a: App, client: str, machine: str) -> str {
+    if client == SELF_CLIENT { return a.lang.from_itself(if machine.is_empty() { "" } else { a.called(machine, 24) }) }
+    let c = a.called(client, 24)
+    if c.is_empty() { c } else { a.lang.from(c) }
+}
+
+fn who(a: App, agent: str, client: str, machine: str) -> str {
+    let by = clean(agent, 32)
+    if by.is_empty() && client != SELF_CLIENT { return a.called(client, 24) }
+    let from = from_where(a, client, machine)
+    if by.is_empty() { from } else if from.is_empty() { by } else { "$by $from" }
+}
+
+/// The machine a job waits for, if there is only one.
+fn awaited(q: Waiting) -> str { if q.machines is .Some(ms) { if ms.len() == 1 { return ms[0].clone() } }; "" }
+
+/// When the machine of `j` was last heard, if it is silent now. What runs there is anyone's guess.
+fn lost_since(j: Job, s: Snapshot) -> Option<i64> {
+    for m in s.machines { if m.name == j.machine && m.state == "offline" { return .Some(m.last_seen_ms) } }
+    .None
+}
+
+/// The time up to which something is known about `j`.
+fn known_until(j: Job, s: Snapshot) -> i64 {
+    match lost_since(j, s) { .Some(t) => if t > 0 && t < s.time_ms { t } else { s.time_ms }, .None => s.time_ms }
+}
+
+priv fn bit(text: str, big: bool) -> Bit { Bit { text: text.clone(), big } }
+
+/// Median of how long jobs took.
+priv fn usual_ms(took: Vec<i64>) -> i64 {
+    if took.is_empty() { return 0 }
+    let xs = took.clone()
+    xs.sort()
+    xs[xs.len() / 2]
+}
+
+/// Loads are real ones of every machine that answers, whoever makes them.
+priv fn figures_of(l: Lang, s: Snapshot, stale: bool) -> Vec<Figure> {
+    let (used, cpu, mem_used, mem, disk_used, disk_all) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    let up: u64 = 0
+    let (servers, open, spares): (u64, u64, u64) = (0, 0, 0)
+    let (free_c, free_m, spare_c, spare_m, promised) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for m in s.machines {
+        if is_server(m) && !is_spare(m) { servers += 1 }
+        if takes_jobs(m) {
+            let (c, b) = room_of(m)
+            if is_spare(m) { spares += 1; spare_c += c; spare_m += b } else { open += 1; free_c += c; free_m += b; promised += m.mem_reserved_mb }
+        }
+        if m.state == "offline" { continue }
+        up += 1
+        used += m.cpu_used
+        cpu += m.cpu_total
+        mem_used += m.mem_used_mb
+        mem += m.mem_total_mb
+        disk_used += m.disk_used_gb
+        disk_all += m.disk_total_gb
+    }
+    let (running, lost): (u64, u64) = (0, 0)
+    let (took, burns) = (0.0f64, 0.0f64)
+    for j in s.jobs {
+        if lost_since(j, s) is .Some(_) { lost += 1; continue }
+        if j.state == "running" { running += 1 }
+        took += j.cpu
+        burns += j.cpu_used
+    }
+    let done: Vec<i64> = []
+    let bad: u64 = 0
+    for p in s.history {
+        if p.finished_ms <= s.time_ms - HOUR_MS { continue }
+        done.push(p.duration_ms)
+        if is_failure(p.result) { bad += 1 }
+    }
+    let more = if spares > 0 { "${l.cores(spare_c)}, ${whole_gb(spare_m)} ${l.gb()}" } else { "" }
+    let held = whole_gb(promised)
+    let all = s.machines.len()
+    let out: Vec<Figure> = [
+        Figure {
+            label: l.cores_used(stale), bits: [bit(l.tenth(used), true), bit(l.out_of(l.num(cpu)), false)], wide: false
+            sub: if up < all { l.machines_up(up, all) } else { "" }
+            short: if up < all { l.machines_up_short(up, all) } else { "" }
+        },
+        Figure {
+            label: l.memory_used(stale), bits: [bit(whole_gb(mem_used), true), bit(l.of_gb(whole_gb(mem)), false)], wide: false
+            sub: l.disk_used((disk_used + 0.5).to_u64(), (disk_all + 0.5).to_u64()), short: l.disk_share(share(disk_used, disk_all) / 10)
+        },
+        Figure {
+            label: l.free_title(), bits: [bit(l.num(free_c), true), bit(l.core_word((free_c + 0.5).to_u64()), false), bit(whole_gb(free_m), true), bit(l.gb(), false)], wide: true
+            sub: if spares > 0 && promised > 0.0 { l.booked_and_spare(held, more) } else if spares > 0 { l.on_spares(more) } else if promised > 0.0 { l.booked_by_jobs(held) } else if servers == 0 { l.no_servers_yet() } else if open == 0 { l.no_server_open() } else { "" }
+            short: if promised > 0.0 { l.booked(held) } else if spares > 0 { l.spare_short(more) } else if open == 0 { l.no_servers() } else { "" }
+        },
+        Figure {
+            label: l.jobs_running(stale), bits: [bit("$running", true)], wide: false
+            sub: if lost > 0 { l.jobs_lost(lost) } else if s.jobs.is_empty() { "" } else { l.jobs_took(l.cores(took), l.tenth(burns)) }
+            short: if lost > 0 { l.jobs_lost_short(lost) } else if s.jobs.is_empty() { "" } else { l.jobs_use(l.tenth(burns)) }
+        },
+        Figure {
+            label: l.queue_title(), bits: [bit("${s.queue.len()}", true)], wide: false
+            sub: if s.queue.is_empty() { "" } else { "${clean(s.queue[0].agent, 24)}: ${l.needs(l.cores(s.queue[0].cpu))}" }
+            short: if s.queue.is_empty() { "" } else { l.needs(l.cores(s.queue[0].cpu)) }
+        },
+        Figure {
+            label: l.last_hour(), bits: [bit("${done.len()}", true)], wide: false
+            sub: if done.is_empty() { "" } else { l.usually(l.with_errors(bad), l.lasted(usual_ms(done))) }
+            short: if done.is_empty() { "" } else { l.with_errors(bad) }
+        },
+    ]
+    out
+}
+
+fn is_failure(result: str) -> bool { result == "failed" || result == "oom" || result == "timeout" || result == "lost" }
+
+fn whole_gb(mb: f64) -> str { "${(if mb > 0.0 && mb < 1.0e12 { mb / 1024.0 + 0.5 } else { 0.0f64 }).to_u64()}" }
+
+/// Is everything all right? What isn't goes to the top of the window.
+priv fn trouble_of(a: App, s: Snapshot, stale: bool) -> Option<Alarm> {
+    let l = a.lang
+    let broken = a.feed.trouble is .Some(_)
+    if stale {
+        let why = ""
+        if a.feed.trouble is .Some(t) {
+            let (title, text) = l.trouble(t, clean(a.path, 120))
+            why = " $title. $text."
+        }
+        return .Some(Alarm {
+            title: l.stale_title()
+            text: "${l.stale_text(l.span(a.feed.age_ms(a.now_ns, a.wall_ms)))}$why ${if broken { retry_words(a) } else { "" }}"
+            can_retry: broken
+        })
+    }
+    // While the numbers are still fresh, a first failed restart is not worth a word.
+    if a.feed.trouble is .Some(t) {
+        if a.feed.fails >= 2 {
+            let (title, text) = l.trouble(t, clean(a.path, 120))
+            return .Some(Alarm { title, text: "$text. ${retry_words(a)}", can_retry: true })
+        }
+    }
+    let bad: Vec<str> = []
+    for m in s.machines {
+        let c = complaint(l, m, s, a.zone_s)
+        if !c.is_empty() { bad.push(move c) }
+    }
+    for g in a.feed.gone { bad.push(l.is_gone(shown_name(g.name, g.label, 24))) }
+    let late: u64 = 0
+    for q in s.queue { if q.since_ms > 0 && s.time_ms - q.since_ms > LONG_WAIT_MS { late += 1 } }
+    if late > 0 { bad.push(l.long_waits(late)) }
+    if bad.is_empty() { return .None }
+    let line = ""
+    for i in 0..bad.len() {
+        if i == 3 { line.push(" ${l.and_more(bad.len() - 3)}"); break }
+        if i > 0 { line.push(", ") }
+        line.push(bad[i])
+    }
+    .Some(Alarm { title: if bad.len() == 1 { l.one_problem() } else { l.problems(bad.len()) }, text: line, can_retry: false })
+}
+
+priv fn retry_words(a: App) -> str {
+    if a.feed.started_ns > 0 { a.lang.trying() }
+        else if a.feed.retry_ns > a.now_ns { a.lang.next_try((a.feed.retry_ns - a.now_ns) / (1000 * NS_PER_MS) + 1) }
+        else { a.lang.repeating() }
+}
+
+/// The projects that can be seen now, in the order in which they got their colors.
+priv fn legend_of(a: App, s: Snapshot, recent: bool) -> Vec<Named> {
+    let there: Vec<str> = []
+    let nameless = false
+    for j in s.jobs {
+        let p = project_name(j.project)
+        if p.is_empty() { nameless = true } else if !there.contains(p) { there.push(p) }
+    }
+    if recent {
+        let from = s.time_ms - a.zoom.minutes() * MIN_MS
+        for h in s.history {
+            if h.finished_ms < from { continue }
+            let p = project_name(h.project)
+            if p.is_empty() { nameless = true } else if !there.contains(p) { there.push(p) }
+        }
+    }
+    let out: Vec<Named> = []
+    for x in a.paints { if there.contains(x.project) { out.push(Named { name: clean(x.project, 24), hue: x.hue }) } }
+    if !recent { out.push(Named { name: a.lang.own_processes(), hue: NO_HUE }) } else if nameless { out.push(Named { name: a.lang.no_project(), hue: NO_HUE }) }
+    out
+}
+
+pub fn screen(a: App) -> Screen {
+    let l = a.lang
+    let out = Screen { lang: l, light: a.light, look: a.map.look, zone_s: a.zone_s }
+    if a.notice is .Some(n) { out.toast = .Some(Toast { good: n.good, text: n.text.clone() }) }
+    let s: view Snapshot = match a.feed.snap {
+        .Some(s) => s
+        .None => {
+            out.title = l.first_wait()
+            out.note = l.first_wait_note()
+            let waited = a.feed.waited_ms(a.now_ns)
+            if waited >= SAY_SILENT_MS {
+                out.title = l.no_answer_for(l.lasted((waited / 1000 * 1000).to_i64()))
+                out.path = clean(a.path, 300)
+                out.note = l.run_by_hand()
+            } else if a.feed.trouble is .Some(t) {
+                let (title, text) = l.trouble(t, clean(a.path, 120))
+                out.title = l.no_data()
+                out.path = clean(a.path, 300)
+                out.note = match t {
+                    .Missing => title.clone()
+                    .Barred => l.does_not_start()
+                    _ => "$title. $text"
+                }
+                out.trouble = .Some(Alarm { title, text: "$text. ${retry_words(a)}", can_retry: true })
+            }
+            return out
+        }
+    }
+    out.has_data = true
+    out.stale = a.feed.is_stale(a.now_ns, a.wall_ms)
+    out.trouble = trouble_of(a, s, out.stale)
+    out.gpu_notes = gpu_notes(l, s.gpu_warnings)
+    out.legend = legend_of(a, s, a.map.look == Look.Overview)
+    if a.map.look == Look.Map { out.map = .Some(map_screen(a, s)) } else {
+        out.figures = figures_of(l, s, out.stale)
+        out.gpus = gpu_line(l, s.gpus)
+        out.trace = .Some(trace_of(a, s))
+    }
+    out.low = low_of(a, s, out.stale)
+    if !a.asking.is_empty() {
+        if find_job(s, a.asking) is .Some(j) {
+            let p = project_name(j.project)
+            out.ask = .Some(Ask {
+                title: l.stop_title()
+                text: l.stop_text("${if p.is_empty() { "" } else { "$p · " }}${command_of(j.command)}", who(a, j.agent, j.client, j.machine), a.called(j.machine, 24))
+            })
+        }
+    }
+    out
+}

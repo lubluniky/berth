@@ -1,0 +1,46 @@
+// Tailnet policy for a berth fleet, second variant: servers may also reach the two Macs.
+// The stricter default is tailnet-policy.hujson, where servers reach nobody.
+//
+//   - your own untagged machines reach each other exactly as before;
+//   - the two Macs and the servers (tag:berth) reach each other on every port;
+//   - servers reach nothing else: no phone, no other machine, not each other.
+//
+// What that costs: whoever gets root on a server also reaches every port the Macs open to
+// the tailnet. Only berth's own firewall on the server then stands between a task and the
+// Macs. After joining a server, and after every change here, check from inside a task that
+// the Macs' tailnet addresses and MagicDNS names do not answer.
+//
+// Fill in the addresses (`tailscale status` prints them) and keep the other sections of the
+// current policy ("ssh", "nodeAttrs", …). Replace "acls" with "grants": an old
+// "accept * → *" left in "acls" undoes all of this.
+{
+	"tagOwners": {
+		"tag:berth": ["autogroup:admin"],
+	},
+
+	"hosts": {
+		"laptop": "100.64.0.1",
+		"desk":   "100.64.0.2",
+	},
+
+	"grants": [
+		// Own machines among themselves, as today. A tagged machine is not a member's one.
+		{"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]},
+
+		// The Macs and the servers, both ways.
+		{"src": ["laptop", "desk"], "dst": ["tag:berth"], "ip": ["*"]},
+		{"src": ["tag:berth"], "dst": ["laptop", "desk"], "ip": ["*"]},
+	],
+
+	// Tailscale refuses to save a policy that breaks these.
+	"tests": [
+		{"src": "laptop", "proto": "tcp", "accept": ["tag:berth:7733", "tag:berth:22", "desk:22"]},
+		{"src": "desk", "proto": "tcp", "accept": ["tag:berth:7733", "tag:berth:22", "laptop:22"]},
+		{
+			"src":    "tag:berth",
+			"proto":  "tcp",
+			"accept": ["laptop:22", "desk:22"],
+			"deny":   ["tag:berth:7733", "tag:berth:22"],
+		},
+	],
+}

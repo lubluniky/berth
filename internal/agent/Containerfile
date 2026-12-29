@@ -1,0 +1,14 @@
+# The default image of a task. Everything comes from official images pinned by digest.
+FROM docker.io/library/golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS go
+FROM docker.io/oven/bun:1@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun
+FROM ghcr.io/astral-sh/uv:latest@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+FROM docker.io/library/node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f
+COPY --from=go /usr/local/go /usr/local/go
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=uv /uv /uvx /usr/local/bin/
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3-venv python3-pip jq ripgrep zip unzip zstd sqlite3 rsync shellcheck cmake ninja-build \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -s /usr/local/bin/bun /usr/local/bin/bunx \
+ && corepack enable
+ENV PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin GOTOOLCHAIN=auto GOFLAGS=-buildvcs=false PIP_BREAK_SYSTEM_PACKAGES=1

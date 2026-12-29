@@ -1,0 +1,447 @@
+/// The window, the clock and the `berth` processes. Everything runs on the main thread: the loop
+/// sleeps until the owner does something, a pipe has bytes, or a second is over.
+namespace berthapp
+
+/// How often `berth` reports while the window can be seen, and while nobody sees it.
+priv const SEEN_EVERY_S: u64 = 2
+priv const UNSEEN_EVERY_S: u64 = 15
+/// Out of sight for this long before the CLI slows down, so a quick switch costs nothing.
+priv const UNSEEN_AFTER_NS: u64 = 3_000_000_000
+priv const ACT_LIMIT_NS: u64 = 20_000_000_000
+/// Output of a job can't redraw the window more often than this.
+priv const DRAW_EVERY_MS: u64 = 150
+priv const TICK_MS: u64 = 1000
+priv const REAP_MS: u64 = 20
+priv const ACT_OUT_MAX: u64 = 65_536
+
+/// What one window turn reads and changes.
+priv struct Desktop {
+    app: App
+    shown: Screen
+}
+
+/// The running children. Each list holds none or one.
+priv linear struct Crew {
+    status: Vec<Proc>
+    status_lines: Lines
+    status_every_s: u64
+    log: Vec<Proc>
+    procs: Vec<Proc>
+    procs_lines: Lines
+    /// A job that floods its output is read no faster than the window shows it: until this time not at all.
+    log_rest_ns: u64
+    act: Vec<Proc>
+    act_out: std.bytes.Bytes
+    /// Waits for the window, which alone can reach the clipboard.
+    copied: str
+}
+
+/// For looking at the app without touching it: `--shot out.png --after 5 --theme light --pick ID
+/// --view map --node NAME --waiting ID --zoom 60 --wall MS --lang en`. Such a run neither reads nor writes the owner's settings.
+priv struct Options {
+    shot: str = ""
+    after_s: u64 = 0
+    theme: str = ""
+    pick: str = ""
+    look: str = ""
+    spot: str = ""
+    /// A job in the queue.
+    waiting: str = ""
+    /// `en` or `ru`, instead of what the system speaks.
+    lang: str = ""
+    zoom: str = ""
+    /// The time to begin with, for a picture of a recorded day.
+    wall_ms: i64 = 0
+    /// The pointer over the lanes: `X,Y`.
+    hover: str = ""
+    wide_log: bool = false
+    ask: bool = false
+    count: bool = false
+    w: f32 = 1180.0
+    h: f32 = 800.0
+}
+
+/// The file with the loads of the last hour, and when it was last written.
+priv struct Shelf { folder: str = "", saved_ms: i64 = 0 }
+
+priv fn Shelf.save(mut s: Shelf, a: App) needs { std.sys.Fs } {
+    s.saved_ms = a.wall_ms
+    if !s.folder.is_empty() { let _ = save_cache(s.folder, a.feed.tracks.write_cache(a.wall_ms)) }
+}
+
+bundle Tools = { std.sys.Process, std.sys.ProcSys, std.os.Libc, ui.WindowHost }
+
+priv fn options() -> Options needs { std.sys.Env } {
+    let o = Options {}
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        let next = std.sys.Env.arg(i + 1) ?? ""
+        i += 2
+        match a {
+            "--shot" => o.shot = next
+            "--after" => o.after_s = std.text.parse_u64(next) ?? 0
+            "--theme" => o.theme = next
+            "--pick" => o.pick = next
+            "--view" => o.look = next
+            "--node" => o.spot = next
+            "--waiting" => o.waiting = next
+            "--lang" => o.lang = next
+            "--zoom" => o.zoom = next
+            "--wall" => o.wall_ms = std.text.parse_i64(next) ?? 0
+            "--hover" => o.hover = next
+            "--width" => o.w = (std.text.parse_u64(next) ?? 1180).to_f32()
+            "--height" => o.h = (std.text.parse_u64(next) ?? 800).to_f32()
+            "--ask" => { o.ask = true; i -= 1 }
+            "--wide-log" => { o.wide_log = true; i -= 1 }
+            "--count" => { o.count = true; i -= 1 }
+            _ => i -= 1
+        }
+    }
+    o
+}
+
+priv fn cli_path() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("BERTH_BIN") ?? ""
+    if !set.is_empty() { return set }
+    "${std.sys.Env.var("HOME") ?? ""}/.local/bin/berth"
+}
+
+priv fn finish_all(mut ps: Vec<Proc>) needs { Tools } {
+    while !ps.is_empty_linear() {
+        match try ps.pop_linear() { .Ok(p) => p.finish(), .Err(_) => break }
+    }
+}
+
+/// Starts `berth args`. Answers what went wrong when it can't be started.
+priv fn launch(mut ps: Vec<Proc>, path: str, args: Vec<str>, now: u64) -> Option<Trouble> needs { Tools } {
+    finish_all(mut ps)
+    match try Proc.start(path, args, now) {
+        .Ok(p) => { ps.push_linear(move p); .None }
+        .Err(e) => .Some(if e.kind == std.sys.IoKind.NotFound { .Missing } else { .Barred })
+    }
+}
+
+/// The status CLI: starts it when due, reads it, notices its end or silence.
+priv fn Crew.follow_status(mut c: Crew, mut a: App, every_s: u64, now: u64) needs { Tools } {
+    // One that hasn't said a word yet may wait for the owner's yes to macOS: it isn't disturbed.
+    if a.feed.started_ns > 0 && c.status_every_s != every_s && a.feed.snap is .Some(_) {
+        // Seen again: ask at once. Out of sight: the next line can wait its 15 seconds.
+        finish_all(mut c.status)
+        a.feed.restart(now)
+    }
+    if a.feed.is_due(now) {
+        c.status_lines.reset()
+        c.status_every_s = every_s
+        match launch(mut c.status, a.path, ["status", "--json", "--watch", "--interval", "$every_s"], now) {
+            .None => a.feed.started(now)
+            .Some(t) => a.feed.failed(now, move t)
+        }
+    }
+    if c.status.is_empty_linear() { return }
+    let bytes = std.bytes.Bytes.new()
+    let _ = c.status[0].drain(mut bytes)
+    let wrong: Option<Trouble> = .None
+    let heard = false
+    c.status_lines.feed(bytes.view_of()) { line =>
+        heard = true
+        if a.feed.line(line, now) is .Some(t) { wrong = .Some(t.clone()) }
+    }
+    if heard { a.follow() }
+    if wrong is .None {
+        if c.status[0].ended {
+            // Its stdout is over. A CLI that closed it and lives on is of no use either.
+            if c.status[0].exit() is .Some(e) {
+                wrong = .Some(.Ended { code: a.lang.exit(e), note: c.status[0].last_words() })
+            } else if a.feed.is_silent(now, every_s * 1000) { wrong = .Some(.Silent) }
+        } else if a.feed.is_silent(now, every_s * 1000) { wrong = .Some(.Silent) }
+    }
+    if move wrong is .Some(t) {
+        finish_all(mut c.status)
+        a.feed.failed(now, move t)
+    }
+}
+
+priv fn Crew.open_log(mut c: Crew, mut a: App, id: str, follow: bool, now: u64) needs { Tools } {
+    a.log.restart(now)
+    let args: Vec<str> = ["logs", id.clone(), "--tail", "$LOG_LINES"]
+    if follow { args.push("--follow") }
+    if launch(mut c.log, a.path, args, now) is .Some(_) { a.log.close(false) }
+}
+
+/// The table of processes. An old `berth` has none: it says something else or dies, and is not
+/// asked again until another job is chosen.
+priv fn Crew.follow_procs(mut c: Crew, mut a: App, now: u64) needs { Tools } {
+    if c.procs.is_empty_linear() { return }
+    let bytes = std.bytes.Bytes.new()
+    let _ = c.procs[0].drain(mut bytes)
+    let known = true
+    c.procs_lines.feed(bytes.view_of()) { line => if known { known = a.procs.line(line) } }
+    let over = !known
+    if known && c.procs[0].ended {
+        if c.procs[0].exit() is .Some(e) {
+            over = true
+            if e != std.sys.Exit.Code(0) && a.procs.phase == ProcPhase.Opening { a.procs.phase = .Absent }
+        }
+    }
+    if over { finish_all(mut c.procs) }
+}
+
+priv fn Crew.follow_log(mut c: Crew, mut a: App, now: u64) needs { Tools } {
+    if c.log.is_empty_linear() || now < c.log_rest_ns { return }
+    let bytes = std.bytes.Bytes.new()
+    let n = c.log[0].drain(mut bytes)
+    if n > 0 { a.log.feed(bytes.view_of()) }
+    if n >= TURN_BYTES { c.log_rest_ns = now + DRAW_EVERY_MS * NS_PER_MS }
+    if !c.log[0].ended { return }
+    if c.log[0].exit() is .Some(e) {
+        a.log.close(e == std.sys.Exit.Code(0))
+        finish_all(mut c.log)
+    }
+}
+
+priv fn Crew.follow_act(mut c: Crew, mut a: App, now: u64) needs { Tools } {
+    if c.act.is_empty_linear() { return }
+    let bytes = std.bytes.Bytes.new()
+    let _ = c.act[0].drain(mut bytes)
+    if c.act_out.len() + bytes.len() <= ACT_OUT_MAX { c.act_out.push_bytes(bytes.view_of()) }
+    let why: Option<str> = .None
+    if c.act[0].ended {
+        if c.act[0].exit() is .Some(e) {
+            let said = c.act[0].last_words()
+            why = .Some(if said.is_empty() { a.lang.exit(e) } else { said })
+        }
+    }
+    if why is .None && now - c.act[0].started_ns > ACT_LIMIT_NS {
+        c.act_out.clear()
+        why = .Some(a.lang.no_reply())
+    }
+    if why is .Some(w) {
+        a.acted(c.act_out.view_of(), w)
+        finish_all(mut c.act)
+        // Don't wait for the next line to show what the action has changed.
+        if a.feed.started_ns > 0 {
+            finish_all(mut c.status)
+            a.feed.restart(now)
+        }
+    }
+}
+
+/// What is kept between two starts.
+priv const KEY_LOOK: str = "view"
+priv const KEY_PLACES: str = "map.places"
+priv const KEY_ZOOM: str = "zoom"
+priv const KEY_LIGHT: str = "light"
+priv const KEY_PAINTS: str = "project.colors"
+
+priv fn load_settings(mut a: App, set: Settings) needs { AppKit, objc.AutoreleasePool } {
+    if set.read(KEY_LOOK) == "map" { a.map.look = .Map }
+    a.map.places = read_places(set.read(KEY_PLACES))
+    a.zoom = zoom_of(set.read(KEY_ZOOM))
+    a.light_mode = match set.read(KEY_LIGHT) { "light" => .Light, "dark" => .Dark, _ => .System }
+    a.paints = read_paints(set.read(KEY_PAINTS))
+}
+
+priv fn save_settings(a: App, set: Settings) needs { AppKit, objc.AutoreleasePool } {
+    set.write(KEY_PLACES, write_places(a.map.places))
+    set.write(KEY_LOOK, if a.map.look == Look.Map { "map" } else { "overview" })
+    set.write(KEY_ZOOM, "${a.zoom.minutes()}")
+    set.write(KEY_LIGHT, match a.light_mode { .System => "", .Light => "light", .Dark => "dark" })
+    set.write(KEY_PAINTS, write_paints(a.paints))
+}
+
+/// Where the pointer last was over the map, and how large the map's view is.
+priv struct Pointer { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+priv fn Crew.obey(mut c: Crew, mut a: App, set: Settings, now: u64) needs { Tools, AppKit, objc.AutoreleasePool } {
+    let orders = std.mem.take(mut a.orders)
+    for o in orders {
+        match o {
+            .RetryNow => if a.feed.started_ns == 0 { a.feed.retry_ns = now }
+            .Keep => save_settings(a, set)
+            .Quiet => { finish_all(mut c.log); finish_all(mut c.procs) }
+            .Log { id, follow } => c.open_log(mut a, id, follow, now)
+            .Procs(id) => {
+                c.procs_lines.reset()
+                if launch(mut c.procs, a.path, ["ps", id.clone(), "--json", "--watch"], now) is .Some(_) { a.procs.phase = .Absent }
+            }
+            .Copy(text) => c.copied = text.clone()
+            .Act { verb, target } => {
+                let word = verb_word(verb)
+                c.act_out.clear()
+                if launch(mut c.act, a.path, [word, target.clone(), "--json"], now) is .Some(_) { a.acted(b"", a.lang.no_start()) }
+            }
+        }
+    }
+}
+
+priv fn Crew.watch(mut c: Crew, sh: ui.Window) needs { ui.WindowHost } {
+    if !c.status.is_empty_linear() { c.status[0].watch(sh) }
+    if !c.log.is_empty_linear() { c.log[0].watch(sh) }
+    if !c.act.is_empty_linear() { c.act[0].watch(sh) }
+    if !c.procs.is_empty_linear() { c.procs[0].watch(sh) }
+}
+
+/// A child has closed its output and hasn't been reaped yet.
+priv fn Crew.is_ending(c: Crew) -> bool {
+    (!c.status.is_empty_linear() && c.status[0].ended) || (!c.log.is_empty_linear() && c.log[0].ended)
+        || (!c.act.is_empty_linear() && c.act[0].ended) || (!c.procs.is_empty_linear() && c.procs[0].ended)
+}
+
+priv fn zoom_of(text: str) -> Zoom { match text { "10" => .Ten, "62" => .Hour, "60" => .Hour, _ => .Half } }
+
+priv fn aim_of(text: str) -> Option<Aim> {
+    let i = std.text.find(text, ",") ?? { return .None }
+    let (x, y): (view str, view str) = (text[0..i], text[i + 1..])
+    .Some(Aim { x: (std.text.parse_u64(x) ?? 0).to_f32(), y: (std.text.parse_u64(y) ?? 0).to_f32() })
+}
+
+priv fn zone_here() -> i64 needs { std.sys.Clock } { (try std.sys.Clock.zone_offset(std.sys.Clock.wall())).ok() ?? 0 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, ui.WindowHost, AppKit, objc.Runtime, objc.DarwinAutoreleasePool } {
+        run(options())
+    }
+}
+
+priv fn run(o: Options) -> u8 needs { Tools, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Fs, AppKit, objc.AutoreleasePool } {
+    let still = !o.shot.is_empty()
+    let r = if still { ui.app.Runner.open_headless<ui.app.Main, Msg>() } else { ui.app.Runner.open<ui.app.Main, Msg>() }
+    defer r.close()
+    let app = App { path: cli_path(), lang: lang_of(if o.lang.is_empty() { system_language() } else { o.lang.clone() }) }
+    app.system_light = look().light
+    // A picture of another day has that day's clock.
+    let shift_ms = if o.wall_ms > 0 { o.wall_ms - std.sys.Clock.wall().ns / 1_000_000 } else { 0i64 }
+    app.zone_s = zone_here()
+    let suite = std.sys.Env.var("BERTH_SETTINGS") ?? ""
+    let set = if still && suite.is_empty() { Settings.none() } else { Settings.open(suite) }
+    load_settings(mut app, set)
+    if !o.theme.is_empty() { app.light_mode = if o.theme == "light" { .Light } else { .Dark } }
+    if !o.zoom.is_empty() { app.zoom = zoom_of(o.zoom) }
+    app.tick(std.sys.Clock.now(), std.sys.Clock.wall().ns / 1_000_000 + shift_ms)
+    // A picture touches no file of the owner either.
+    let shelf = Shelf { folder: if still && suite.is_empty() { "" } else { cache_folder(std.sys.Env.var("HOME") ?? "", if suite.is_empty() { bundle_id() } else { suite }) }, saved_ms: app.wall_ms }
+    app.feed.tracks.read_cache(load_cache(shelf.folder), app.wall_ms)
+    if !o.look.is_empty() { app.map.look = if o.look == "map" { .Map } else { .Overview } }
+    if !o.spot.is_empty() { app.spot = if o.spot.starts_with("gpu-") { .Gpu(o.spot.clone()) } else { .Machine(o.spot.clone()) } }
+    if !o.waiting.is_empty() { app.spot = .Waiting(o.waiting.clone()) }
+    let pinch = Pinch.none()
+    let mouse = Pointer {}
+    let st = Desktop { shown: screen(app), app }
+    let crew = Crew {
+        status: Vec.new_linear(), status_lines: Lines {}, status_every_s: SEEN_EVERY_S
+        log: Vec.new_linear(), log_rest_ns: 0, act: Vec.new_linear(), act_out: std.bytes.Bytes.new(), procs: Vec.new_linear(), procs_lines: Lines {}, copied: ""
+    }
+    let fonts = resources_path()
+    let face = MONO
+    for name in font_files() {
+        // Without its file the system's own font stands in.
+        r.font(face, "$fonts/fonts/$name.ttf")
+        face += 1
+    }
+    let begun = std.sys.Clock.now()
+    let seen_ns = begun
+    let drawn_ns: u64 = 0
+    let draws: u64 = 0
+    let picked = false
+    let asleep = false
+    let code: u8 = 0
+    let size = ui.app.Size { w: o.w, h: o.h }
+    while r.next(
+        mut st,
+        |s, mut sh| {
+            sh.window_with(ui.app.MAIN, "Berth", ui.app.WindowSpec {
+                kind: .Standard { initial_size: size, min: .Some(ui.app.Size { w: 820.0, h: 520.0 }) }
+                theme: if s.shown.light { .Light } else { .Dark }
+            })
+        },
+        |_id, s, mut v| {
+            draws += 1
+            draw_over(s.shown, s.app.feed.tracks, mut v) { x, y, w, h => mouse = Pointer { x, y, w, h } }
+        },
+        |mut s, move msg, mut _cmds| {
+            s.app.on_shown(move msg, s.shown)
+            s.shown = screen(s.app)
+        },
+    ) {
+        if r.has_open_error(ui.app.MAIN) { code = 2; break }
+        let now = std.sys.Clock.now()
+        let desk = look()
+        let seen = desk.seen || still
+        st.app.unseen = !seen
+        st.app.system_light = desk.light
+        let wall = std.sys.Clock.wall()
+        st.app.zone_s = zone_here()
+        st.app.tick(now, wall.ns / 1_000_000 + shift_ms)
+        if seen { seen_ns = now }
+        let away = now - seen_ns > UNSEEN_AFTER_NS
+        if away != asleep {
+            asleep = away
+            if st.app.job is .Some(j) {
+                let id = j.id.clone()
+                if away { finish_all(mut crew.log); finish_all(mut crew.procs) } else { st.app.open_output(id, st.app.is_running(id)) }
+            }
+        }
+        if !still && st.app.map.look == Look.Map && seen {
+            let by = pinch.take()
+            if by != 1.0 && mouse.w > 0.0 {
+                // Drawn at once, as `ui` does after a turn of the wheel: `DRAW_EVERY_MS` is for output, not for fingers.
+                st.app.on_shown(.OnMap { what: .Zoom { by, x: mouse.x, y: mouse.y }, w: mouse.w, h: mouse.h }, st.shown)
+                st.shown = screen(st.app)
+                r.invalidate(ui.app.MAIN)
+            }
+        }
+        crew.obey(mut st.app, set, now)
+        crew.follow_act(mut st.app, now)
+        crew.follow_status(mut st.app, if away { UNSEEN_EVERY_S } else { SEEN_EVERY_S }, now)
+        crew.follow_log(mut st.app, now)
+        crew.follow_procs(mut st.app, now)
+        // A clock that was set back doesn't stop it.
+        if (st.app.wall_ms - shelf.saved_ms).abs() >= CACHE_EVERY_MS { shelf.save(st.app) }
+        let copy = std.mem.take(mut crew.copied)
+        r.with_window(ui.app.MAIN) { mut sh =>
+            crew.watch(sh)
+            if !copy.is_empty() { let _ = sh.clipboard_write(copy) }
+        }
+
+        if st.app.hover is .None && !o.hover.is_empty() { st.app.hover = aim_of(o.hover) }
+        if !o.pick.is_empty() && !picked && st.app.feed.snap is .Some(_) {
+            picked = true
+            st.app.on(.Pick(o.pick.clone()))
+            if o.wide_log { st.app.on(.WideLog) }
+            if o.ask { st.app.on(.AskStop(o.pick.clone())) }
+        }
+        let wait = TICK_MS
+        if seen {
+            if now - drawn_ns < DRAW_EVERY_MS * NS_PER_MS { wait = DRAW_EVERY_MS } else {
+                let next = screen(st.app)
+                if next != st.shown {
+                    st.shown = move next
+                    drawn_ns = now
+                    r.invalidate(ui.app.MAIN)
+                }
+            }
+        }
+        if now < st.app.copied_until_ns && !away { wait = DRAW_EVERY_MS }
+        if now < crew.log_rest_ns { wait = DRAW_EVERY_MS }
+        // The texts of the map want to become sharp again.
+        if st.app.map.zooming && !away { wait = DRAW_EVERY_MS }
+        if crew.is_ending() || !st.app.orders.is_empty() { wait = REAP_MS }
+        r.set_idle_wait_ms(wait)
+        if o.after_s > 0 && now - begun > o.after_s * 1_000_000_000 {
+            if still {
+                let ok = false
+                r.with_window(ui.app.MAIN) { mut sh => ok = sh.screenshot(o.shot) }
+                if !ok { code = 3 }
+            }
+            break
+        }
+    }
+    shelf.save(st.app)
+    if o.count { std.sys.Stdio.eprintln("draws $draws") }
+    let Crew { status, log, act, procs, .. } = move crew
+    for p in move status { p.finish() }
+    for p in move log { p.finish() }
+    for p in move act { p.finish() }
+    for p in move procs { p.finish() }
+    code
+}

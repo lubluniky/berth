@@ -1,0 +1,22 @@
+namespace berthapp
+
+priv fn cut(parts: Vec<str>) -> Vec<str> {
+    let l = Lines {}
+    let out: Vec<str> = []
+    for p in parts { l.feed(p) { line => out.push(std.text.from_utf8_lossy(line)) } }
+    out
+}
+
+test "lines come whole however the stream is cut" {
+    assert cut(["one\ntw", "o\n", "\nrest"]) == ["one", "two", ""]
+    assert cut(["no end"]).is_empty()
+}
+
+test "a line that is too long is dropped and the next one is read" {
+    let l = Lines {}
+    let got: Vec<u64> = []
+    let big = std.bytes.Bytes.zeroed(1_000_000)
+    for _i in 0..9u64 { l.feed(big.view_of()) { line => got.push(line.len()) } }
+    l.feed(b"tail\nnext\n") { line => got.push(line.len()) }
+    assert got == [0u64, 4]
+}

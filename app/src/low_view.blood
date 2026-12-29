@@ -1,0 +1,274 @@
+/// Draws the lower part of the window.
+namespace berthapp
+
+pub const LOW_HEAD: f32 = 38.0
+priv const FACTS_W: f32 = 262.0
+priv const PROCS_W: f32 = 520.0
+/// A column with output is no use when it is narrower.
+priv const LOG_MIN_W: f32 = 200.0
+priv const LOG_ROW_H: f32 = 17.0
+priv const ROW_H: f32 = 19.5
+/// Rows of output that are drawn while it is followed: more than any window is high.
+priv const TAIL_ROWS: u64 = 120
+
+fn draw_low(p: Low, stale: bool, k: Ink, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(k.sink), blocks_input: true })
+    v.col("low", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        rule_h(mut v, "edge", k.line2)
+        let room = h - 1.0
+        if p.about == About.Nothing { lists(p, k, w, room, mut v); return }
+        head(p, k, w, mut v)
+        rule_h(mut v, "rule", k.line)
+        let deep = room - LOW_HEAD - 1.0
+        if p.wide_log { log_col(p, k, w, deep, mut v); return }
+        let has_log = p.about == About.Job || p.about == About.Past
+        v.row("cols", ui.Box { w: .Fixed(w), h: .Fixed(deep) }) { mut v =>
+            facts(p, k, FACTS_W, deep, mut v)
+            side(mut v, "r1", k)
+            let rest = w - FACTS_W - 1.0
+            // In a narrow window a running job shows its processes and a finished one its output.
+            let both = has_log && rest - PROCS_W - 1.0 >= LOG_MIN_W
+            let mid = if both { PROCS_W } else { rest }
+            if both || p.about != About.Past { middle(p, k, mid, deep, mut v) }
+            if both { side(mut v, "r2", k) }
+            if both || p.about == About.Past { log_col(p, k, if both { rest - PROCS_W - 1.0 } else { rest }, deep, mut v) }
+        }
+    }
+}
+
+priv fn side(mut v: ui.View<Msg>, key: str, k: Ink) {
+    let st = v.style(ui.Style { bg: .Some(k.line) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fill, style: st })
+    v.decorative()
+}
+
+fn square(mut v: ui.View<Msg>, key: str, size: f32, c: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(c) })
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: st })
+    v.decorative()
+}
+
+priv fn head(p: Low, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) })
+    v.row("head", ui.Box { w: .Fixed(w), h: .Fixed(LOW_HEAD), align: .Center, gap: 12.0, style: st }) { mut v =>
+        let machine = p.about == About.Machine || p.about == About.Gpu
+        if !machine { square(mut v, "hue", 10.0, k.hue(p.hue)) }
+        line(mut v, "id", p.title, .Hug, if machine { 14.0 } else { 13.0 }, if machine { TEXT_SEMI } else { MONO_MED }, k.fg)
+        v.describe_heading()
+        line(mut v, "state", p.state, .Hug, 12.5, TEXT, if p.bad { k.bad } else { k.soft })
+        line(mut v, "command", p.command, .Fill, if machine { 12.5 } else { 11.0 }, if machine { TEXT } else { MONO }, k.fg)
+        if p.can_stop || p.stopping {
+            if p.stopping { line(mut v, "stopping", p.lang.stopping(), .Hug, 12.5, TEXT, k.soft) }
+                else { word_button(mut v, "stop", p.lang.stop(), 12.5, TEXT, k.soft, k.fg, .AskStop(p.id.clone())) }
+        }
+        match p.offer {
+            .Nothing => {}
+            .Drain => if p.busy { line(mut v, "busy", p.lang.draining(), .Hug, 12.5, TEXT, k.soft) } else { word_button(mut v, "drain", p.lang.drain(), 12.5, TEXT, k.soft, k.fg, .Drain(p.id.clone())) }
+            .Undrain => if p.busy { line(mut v, "busy", p.lang.undraining(), .Hug, 12.5, TEXT, k.soft) } else { word_button(mut v, "undrain", p.lang.undrain(), 12.5, TEXT, k.soft, k.fg, .Undrain(p.id.clone())) }
+            .Forget => word_button(mut v, "forget", p.lang.forget(), 12.5, TEXT, k.soft, k.fg, .Forget(p.id.clone()))
+        }
+        if p.about == About.Job || p.about == About.Past {
+            if p.wide_log && !p.log.is_empty() { word_button(mut v, "mode", if p.log_follow { p.lang.browse_log() } else { p.lang.follow_log() }, 12.5, TEXT, k.soft, k.fg, .FlipLog) }
+            word_button(mut v, "log", if p.wide_log { p.lang.small_log() } else { p.lang.whole_log() }, 12.5, TEXT, k.soft, k.fg, .WideLog)
+        }
+        if !p.wide_log { word_button(mut v, "close", p.lang.close(), 12.5, TEXT, k.soft, k.fg, .Close) }
+    }
+}
+
+priv fn facts(p: Low, k: Ink, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 10.0, right: 0.0, bottom: 0.0 } })
+    v.scroll("facts", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        let inner = w - 18.0
+        for i in 0..p.facts.len() {
+            let f: view Fact = p.facts[i]
+            v.row_ix(i, ui.Box { w: .Fixed(inner), h: .Fixed(ROW_H), align: .Center }) { mut v =>
+                line(mut v, "l", f.label, .Fixed(76.0), 12.0, TEXT, k.soft)
+                if !f.text.is_empty() {
+                    let tw = std.f32.min(wide(mut v, f.text, 11.0, MONO) + 1.0, inner - 76.0)
+                    line(mut v, "t", f.text, .Fixed(tw), 11.0, MONO, k.fg)
+                    if !f.rest.is_empty() { v.spacer("gap", .Fixed(5.6), .Fixed(1.0)) }
+                }
+                if !f.rest.is_empty() { line(mut v, "r", f.rest, .Fill, 11.0, MONO, k.soft) }
+            }
+        }
+        // For a rented machine it stands beside the words about its end.
+        if !p.terminal.is_empty() && p.about != About.Gpu { terminal(p, k, inner, mut v) }
+    }
+}
+
+/// A command for the terminal: a click copies it.
+priv fn terminal(p: Low, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    v.spacer("air", .Fill, .Fixed(6.0))
+    line(mut v, "tl", p.terminal_note, .Fixed(w), 12.0, TEXT, k.soft)
+    v.col("copy", ui.Box { w: .Hug }) { mut v => word_button(mut v, "terminal", p.terminal, 11.0, MONO, k.fg, k.fg, .Copy(p.terminal.clone())) }
+    v.on_input { move e =>
+        match e.kind {
+            .Move => .Send(.OverCopy(true))
+            .Leave => .Send(.OverCopy(false))
+            _ => .Pass
+        }
+    }
+}
+
+/// The processes, the jobs of a machine, or a few words.
+priv fn middle(p: Low, k: Ink, w: f32, h: f32, mut v: ui.View<Msg>) {
+    if p.about == About.Machine {
+        v.scroll("jobs", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 9.0, right: 0.0, bottom: 9.0 } }) }) { mut v =>
+            let inner = w - 36.0
+            if p.jobs.is_empty() { line(mut v, "none", p.lang.no_jobs_here(), .Fixed(inner), 12.0, TEXT, k.soft) }
+            rows(p.jobs, "job", .Job, k, inner, mut v)
+            if !p.past.is_empty() {
+                v.spacer("air", .Fill, .Fixed(8.0))
+                line(mut v, "past", p.lang.list_past(), .Fixed(inner), 12.0, TEXT, k.soft)
+                rows(p.past, "past", .Past, k, inner, mut v)
+            }
+        }
+        return
+    }
+    if p.about == About.Gpu {
+        let st = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 11.0, right: 18.0, bottom: 0.0 } })
+        v.col("gpu", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 8.0, style: st }) { mut v =>
+            para(mut v, "t", p.procs_note, 12.5, k.fg)
+            para(mut v, "how", if p.terminal.is_empty() { p.lang.gpu_odd_name() } else { p.lang.gpu_delete() }, 12.5, k.soft)
+            if !p.terminal.is_empty() { v.col("end", ui.Box { w: .Fill }) { mut v => terminal(p, k, w - 36.0, mut v) } }
+        }
+        return
+    }
+    if p.procs.is_empty() {
+        let st = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 11.0, right: 18.0, bottom: 0.0 } })
+        v.col("none", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v => para(mut v, "t", p.procs_note, 12.5, k.soft) }
+        return
+    }
+    v.scroll("procs", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let n = p.procs.len()
+        let high = 30.0 + 18.0 * n.to_f32() + (if p.procs_note.is_empty() { 8.0f32 } else { 26.0f32 })
+        v.stack("table", ui.Box { w: .Fixed(w), h: .Fixed(high) }) { mut v =>
+            for (x, t) in [(41.0f32, "PID"), (82.0f32, p.lang.column_core()), (176.0f32, "CPU"), (231.0f32, p.lang.memory()), (280.0f32, p.lang.column_time())] { mark(mut v, t, x, 21.0, 12.0, TEXT, k.soft, .Right) }
+            mark(mut v, p.lang.column_process(), 292.0, 21.0, 12.0, TEXT, k.soft, .Left)
+            for i in 0..n {
+                let r: view ProcRow = p.procs[i]
+                let base = 42.0 + 18.0 * i.to_f32()
+                mark(mut v, r.pid, 41.0, base, 10.5, MONO, k.soft, .Right)
+                mark(mut v, r.core, 82.0, base, 10.5, MONO, k.fg, .Right)
+                mark(mut v, r.cpu, 176.0, base, 10.5, MONO, k.fg, .Right)
+                if r.bar > 0 {
+                    let bw = std.f32.max(44.0 * r.bar.to_f32() / 1000.0, 1.0)
+                    fill(mut v, 176.0 - wide(mut v, r.cpu, 10.5, MONO) - 6.0 - bw, base - 7.5, bw, 7.0, k.hue(p.hue))
+                }
+                mark(mut v, r.mem, 231.0, base, 10.5, MONO, k.fg, .Right)
+                mark(mut v, r.time, 280.0, base, 10.5, MONO, k.soft, .Right)
+                let x = 292.0
+                if r.depth > 0 {
+                    x += 12.6 * (r.depth - 1).to_f32()
+                    fill(mut v, x + 2.5, base - 9.0, 1.0, 6.0, k.dim)
+                    fill(mut v, x + 2.5, base - 3.5, 4.0, 1.0, k.dim)
+                    x += 12.6
+                }
+                mark(mut v, shorten(mut v, r.command, w - x - 8.0, 10.5, MONO), x, base, 10.5, MONO, k.fg, .Left)
+            }
+            if !p.procs_note.is_empty() { mark(mut v, p.procs_note, 292.0, 42.0 + 18.0 * n.to_f32(), 12.0, TEXT, k.soft, .Left) }
+        }
+    }
+}
+
+/// The output. While it is followed, its end is what matters: few lines start at the top, and once
+/// they fill the room the newest stand at the bottom. `ui` can't tell where a scroll box stands, so
+/// reading back is a mode.
+priv fn log_col(p: Low, k: Ink, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 10.0, right: 18.0, bottom: 10.0 }, clip_children: true })
+    let inner = w - 36.0
+    if p.wide_log && !p.log_follow {
+        v.scroll("log", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+            if p.about == About.Past { ending(p, k, mut v) }
+            log_rows(p, 0, k, inner, mut v)
+        }
+        return
+    }
+    v.col("log", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        let head_rows: f32 = if p.log_note.is_empty() { 0.0 } else { 1.0 }
+        if !p.log_note.is_empty() { line(mut v, "note", p.log_note, .Fixed(inner), 12.5, TEXT, k.soft) }
+        // Only what there is room for: the last lines.
+        let fits = std.f32.max((h - 20.0) / LOG_ROW_H - head_rows, 1.0).to_u64()
+        let most = if fits < TAIL_ROWS { fits } else { TAIL_ROWS }
+        log_rows(p, if p.log.len() > most { p.log.len() - most } else { 0 }, k, inner, mut v)
+    }
+}
+
+priv fn ending(p: Low, k: Ink, mut v: ui.View<Msg>) { if !p.log_note.is_empty() { line(mut v, "note", p.log_note, .Fill, 12.5, TEXT, k.soft) } }
+
+@derive(Copy, Eq)
+pub enum LineKind { Plain, Own, Bad }
+
+/// What berth itself says is quiet, what went wrong is red.
+pub fn line_kind(s: str) -> LineKind {
+    if s.starts_with("berth:") || s.starts_with("===") || s.starts_with("#") { return .Own }
+    for word in ["FAIL", "rror", "panic", "Killed"] { if std.text.contains(s, word) { return .Bad } }
+    .Plain
+}
+
+priv fn log_rows(p: Low, from: u64, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    for i in from..p.log.len() {
+        let c = match line_kind(p.log[i]) { .Plain => k.fg, .Own => k.soft, .Bad => k.bad }
+        let st = v.style(ink_style(10.5, MONO, c))
+        v.row_ix(i - from, ui.Box { h: .Fixed(LOG_ROW_H) }) { mut v => v.text_box("t", p.log[i], .Fixed(w), .Fixed(LOG_ROW_H), st) }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum RowKind { Job, Waiting, Past }
+
+priv fn rows(list: Vec<Row>, key: str, kind: RowKind, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    let hover = mix(k.sink, k.fg, 0.07)
+    let st = v.style(ui.Style { hover_bg: .Some(hover), pressed_bg: .Some(hover) })
+    // Wider only for one that doesn't fit, and never at the cost of the command.
+    let who_w: f32 = 130.0
+    // `24 cores` is wider than an id.
+    let name_w: f32 = 46.0
+    for r in list { name_w = std.f32.clamp(wide(mut v, r.name, 10.5, MONO) + 1.0, name_w, 58.0) }
+    if w >= 420.0 { for r in list { who_w = std.f32.clamp(wide(mut v, r.who, 12.0, TEXT) + 2.0, who_w, 190.0) } }
+    for i in 0..list.len() {
+        let r: view Row = list[i]
+        v.row("$key$i", ui.Box { w: .Fixed(w), h: .Fixed(ROW_H), align: .Center, gap: 8.0, style: st }) { mut v =>
+            v.on_click(if kind == RowKind.Waiting { .PickQueue(r.id.clone()) } else { .Pick(r.id.clone()) })
+            square(mut v, "hue", 8.0, k.hue(r.hue))
+            line(mut v, "name", r.name, .Fixed(name_w), 10.5, MONO, k.fg)
+            if w >= 420.0 { line(mut v, "who", r.who, .Fixed(who_w), 12.0, TEXT, k.soft) }
+            line(mut v, "what", r.what, .Fill, 10.5, MONO, k.fg)
+            if !r.clock.is_empty() { line(mut v, "clock", r.clock, .Fixed(34.0), 10.5, MONO, k.soft) }
+            if !r.clock.is_empty() { v.row("end", ui.Box { w: .Fixed(76.0), justify: .End }) { mut v => line(mut v, "time", r.time, .Hug, 10.5, MONO, if r.bad { k.bad } else { k.soft }) } }
+            else { line(mut v, "time", r.time, .Hug, 10.5, MONO, if r.bad { k.bad } else { k.soft }) }
+        }
+    }
+}
+
+/// Nothing is chosen: what runs and waits on the left, what is over on the right.
+priv fn lists(p: Low, k: Ink, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let half_w = std.f32.floor((w - 1.0) * 0.5)
+    v.row("lists", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let st = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 10.0, right: 18.0, bottom: 10.0 } })
+        v.scroll("now", ui.Box { w: .Fixed(half_w), h: .Fixed(h), style: st }) { mut v =>
+            let inner = half_w - 36.0
+            title(mut v, "h1", p.lang.list_now(), inner, k)
+            if p.jobs.is_empty() { line(mut v, "none", p.lang.list_now_empty(), .Fixed(inner), 12.0, TEXT, k.dim) }
+            rows(p.jobs, "job", .Job, k, inner, mut v)
+            v.spacer("air", .Fill, .Fixed(10.0))
+            title(mut v, "h2", p.lang.list_queue(), inner, k)
+            if p.queue.is_empty() { line(mut v, "free", p.lang.list_queue_empty(), .Fixed(inner), 12.0, TEXT, k.dim) }
+            rows(p.queue, "queue", .Waiting, k, inner, mut v)
+        }
+        side(mut v, "r", k)
+        let right = w - half_w - 1.0
+        v.scroll("past", ui.Box { w: .Fixed(right), h: .Fixed(h), style: st }) { mut v =>
+            let inner = right - 36.0
+            title(mut v, "h3", p.lang.list_past(), inner, k)
+            if p.past.is_empty() { line(mut v, "none", p.lang.list_past_empty(), .Fixed(inner), 12.0, TEXT, k.dim) }
+            rows(p.past, "past", .Past, k, inner, mut v)
+        }
+    }
+}
+
+priv fn title(mut v: ui.View<Msg>, key: str, text: str, w: f32, k: Ink) {
+    let st = v.style(ink_style(12.0, TEXT, k.soft))
+    v.text_box(key, text, .Fixed(w), .Fixed(20.0), st)
+    v.describe_heading()
+}

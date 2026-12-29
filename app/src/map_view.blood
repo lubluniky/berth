@@ -1,0 +1,252 @@
+/// Draws the map. Machines are marks on one layer, not widgets: they can stand half outside the
+/// view. `App.on_map` finds what was clicked.
+namespace berthapp
+
+/// Wires in one canvas: `ui` takes 256 strokes, and a wire has up to 9.
+priv const CORDS_AT_ONCE: u64 = 28
+
+/// Everything is given in map points; this puts it into the view.
+@derive(Copy)
+priv struct Pen { cam: Cam, zooming: bool }
+
+priv fn Pen.x(p: Pen, x: f32) -> f32 { (x - p.cam.x) * p.cam.z }
+priv fn Pen.y(p: Pen, y: f32) -> f32 { (y - p.cam.y) * p.cam.z }
+priv fn Pen.fill(p: Pen, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) { fill(mut v, p.x(x), p.y(y), w * p.cam.z, h * p.cam.z, c) }
+
+priv fn Pen.frame(p: Pen, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, radius: f32, thick: f32, c: ui.Color) {
+    outline(mut v, p.x(x), p.y(y), w * p.cam.z, h * p.cam.z, radius * p.cam.z, thick * p.cam.z, c)
+}
+
+/// Text sizes on a grid of a quarter point: `ui` keeps every size it has drawn. While the scale
+/// changes, the rest is made up by stretching, else words would jump by pixels inside a frame that grows evenly.
+priv fn Pen.text(p: Pen, mut v: ui.View<Msg>, text: str, x: f32, base: f32, size: f32, face: u8, c: ui.Color, how: ui.TextAlign) {
+    let drawn = std.f32.round(size * p.cam.z * 4.0) * 0.25
+    if drawn < 4.0 { return }
+    mark(mut v, text, p.x(x), p.y(base), drawn, face, c, how, if p.zooming { size * p.cam.z / drawn } else { 1.0 })
+}
+
+/// A dashed line along one side.
+priv fn Pen.dashes(p: Pen, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, dash: f32, c: ui.Color) {
+    let along = 0.0f32
+    while along < w { let d = std.f32.min(dash, w - along); p.fill(mut v, x + along, y, d, 1.0, c); p.fill(mut v, x + along, y + h - 1.0, d, 1.0, c); along += 2.0 * dash }
+    along = 0.0
+    while along < h { let d = std.f32.min(dash, h - along); p.fill(mut v, x, y + along, 1.0, d, c); p.fill(mut v, x + w - 1.0, y + along, 1.0, d, c); along += 2.0 * dash }
+}
+
+priv fn cord_color(c: Cord, k: Ink) -> ui.Color {
+    match c.kind { .Work => k.hue(c.hue), .Wait => if c.tag.is_empty() { k.line2 } else { k.hue(c.hue) }, .Idle => k.line2, .Lost => k.bad }
+}
+
+/// A rented machine: what it is, who has it, how its cards work, what it costs and until when it lives.
+priv fn draw_card(t: Lang, p: Pen, c: Chip, g: Card, k: Ink, mut v: ui.View<Msg>) {
+    let r = c.rect
+    let m: view Meter = g.meter
+    let hue = k.hue(GPU_HUE)
+    let edge = if g.bad { k.bad } else if c.picked { k.fg } else { k.line2 }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x(r.x), p.y(r.y), r.w * p.cam.z, r.h * p.cam.z), fill: k.sink, radius: 3.0 * p.cam.z, border_w: p.cam.z, border_color: edge })
+    let (l, e, w) = (r.x + CHIP_PAD, r.x + r.w - CHIP_PAD, r.w - 2.0 * CHIP_PAD)
+    let name = shorten(mut v, c.name, w - wide(mut v, g.state, 12.0, TEXT) - 10.0, 14.5, TEXT_SEMI)
+    p.text(mut v, name, l, r.y + 25.0, 14.5, TEXT_SEMI, k.fg, .Left)
+    p.text(mut v, g.state, e, r.y + 25.0, 12.0, TEXT, if g.bad { k.bad } else { k.soft }, .Right)
+    let warmth = m.warmth()
+    let by = shorten(mut v, g.who, w - wide(mut v, warmth, 9.5, MONO) - 10.0, 12.0, TEXT)
+    p.text(mut v, by, l, r.y + 44.0, 12.0, TEXT, k.soft, .Left)
+    p.text(mut v, warmth, e, r.y + 44.0, 9.5, MONO, k.soft, .Right)
+    p.text(mut v, t.load(), l, r.y + VIDEO_Y - 6.0, 11.0, TEXT, k.soft, .Left)
+    p.text(mut v, m.load, e, r.y + VIDEO_Y - 6.0, 10.5, MONO, k.fg, .Right)
+    // One card has the whole width, several share it.
+    let n = m.fills.len()
+    let per = if n < c.shape.per { n } else { c.shape.per }
+    let step = (w + CORE_STEP - CORE) / per.to_f32()
+    let cell = step - (CORE_STEP - CORE)
+    for i in 0..n {
+        let (x, y) = (l + (i % per).to_f32() * step, r.y + VIDEO_Y + (i / per).to_f32() * CORE_STEP)
+        let up = CORE * m.fills[i].to_f32() * 0.01
+        if m.load == "?" { p.frame(mut v, x, y, cell, CORE, 0.0, 1.0, k.line2) } else {
+            p.fill(mut v, x, y, cell, CORE, mix(k.sink, hue, 0.24))
+            p.fill(mut v, x, y + CORE - up, cell, up, hue)
+        }
+        if n > 1 { p.text(mut v, "$i", x + 4.0, y + 11.0, 8.5, MONO, if m.fills[i] > 78 { k.ink } else { k.fg }, .Left) }
+    }
+    let my = r.y + c.shape.mem_y
+    p.text(mut v, t.video_memory(m.gig), l, my - 6.0, 11.0, TEXT, k.soft, .Left)
+    p.text(mut v, m.mem, e, my - 6.0, 9.5, MONO, k.soft, .Right)
+    for i in 0..m.cells {
+        let at = cell_at(i, c.shape.gigs_per, GIG_STEP, c.shape.mem_y)
+        if i < m.used { p.fill(mut v, r.x + at.x, r.y + at.y, GIG, GIG, hue) } else { p.frame(mut v, r.x + at.x, r.y + at.y, GIG, GIG, 0.0, 0.8, k.line2) }
+    }
+    p.fill(mut v, l, r.y + c.shape.disk_y, w, 1.0, k.line)
+    let y = r.y + c.shape.disk_y + 18.0
+    for (label, text) in [(t.card_price(), g.price.clone()), (t.card_spent(), g.spent.clone()), (t.card_until(), g.until.clone())] {
+        p.text(mut v, label, l, y, 12.0, TEXT, k.soft, .Left)
+        p.text(mut v, text, e, y, 10.5, MONO, k.fg, .Right)
+        y += 18.0
+    }
+}
+
+/// "one, two" in two lines, the comma stays in the first.
+fn at_comma(text: str) -> Vec<str> {
+    try {
+        let two = text.split_once(", ")?
+        ["${two.before},", two.after.clone()]
+    } catch { std.NotFound { .. } => [text.clone()] }
+}
+
+priv fn draw_chip(t: Lang, p: Pen, c: Chip, k: Ink, mut v: ui.View<Msg>) {
+    let r = c.rect
+    if c.card is .Some(g) { draw_card(t, p, c, g, k, mut v); return }
+    let edge = if c.picked { k.fg } else { k.line2 }
+    if c.small {
+        if c.dashed { p.dashes(mut v, r.x, r.y, r.w, r.h, 3.0, k.line2) } else {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x(r.x), p.y(r.y), r.w * p.cam.z, r.h * p.cam.z), fill: k.sink, radius: 3.0 * p.cam.z, border_w: p.cam.z, border_color: edge })
+        }
+        let name = shorten(mut v, c.name, r.w - 28.0, 13.5, TEXT_SEMI)
+        // On a narrow plate a long line breaks after its comma.
+        let lines: Vec<str> = if wide(mut v, c.role, 11.0, TEXT) > r.w - 20.0 { at_comma(c.role) } else { [c.role.clone()] }
+        let up: f32 = if lines.len() > 1 { 4.0 } else { 0.0 }
+        p.text(mut v, name, r.x + 14.0, r.y + 24.0 - up, 13.5, TEXT_SEMI, k.fg, .Left)
+        for i in 0..lines.len() {
+            let line = shorten(mut v, lines[i], r.w - 20.0, 11.0, TEXT)
+            p.text(mut v, line, r.x + 14.0, r.y + 43.0 - up + 13.5 * i.to_f32(), 11.0, TEXT, k.soft, .Left)
+        }
+        return
+    }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x(r.x), p.y(r.y), r.w * p.cam.z, r.h * p.cam.z), fill: k.sink, radius: 3.0 * p.cam.z, border_w: p.cam.z, border_color: edge })
+    let (l, e) = (r.x + CHIP_PAD, r.x + r.w - CHIP_PAD)
+    let word = if c.trouble.is_empty() { c.role } else { c.trouble }
+    let room = r.w - 2.0 * CHIP_PAD - wide(mut v, c.load, 10.5, MONO) - wide(mut v, word, 12.0, TEXT) - 18.0
+    let name = shorten(mut v, c.name, room, 14.5, TEXT_SEMI)
+    p.text(mut v, name, l, r.y + 25.0, 14.5, TEXT_SEMI, k.fg, .Left)
+    let after = l + wide(mut v, name, 14.5, TEXT_SEMI) + 8.0
+    p.text(mut v, word, after, r.y + 25.0, 12.0, TEXT, if c.trouble.is_empty() { k.soft } else { k.bad }, .Left)
+    p.text(mut v, c.load, e, r.y + 25.0, 10.5, MONO, k.soft, .Right)
+    for i in 0..c.cores.len() {
+        let g: view CoreCell = c.cores[i]
+        let at = cell_at(i, c.shape.per, CORE_STEP, CORES_Y)
+        let (x, y) = (r.x + at.x, r.y + at.y)
+        let u = g.fill.to_f32() * 0.01
+        let number = k.dim
+        if !g.job.is_empty() {
+            let hue = k.hue(g.hue)
+            p.fill(mut v, x, y, CORE, CORE, mix(k.sink, hue, 0.24))
+            let up = CORE * std.f32.max(u, 0.06)
+            p.fill(mut v, x, y + CORE - up, CORE, up, hue)
+            number = if u > 0.78 { k.ink } else { k.fg }
+        } else {
+            if g.kept { p.dashes(mut v, x, y, CORE, CORE, 2.0, k.line2) } else { p.frame(mut v, x, y, CORE, CORE, 0.0, 1.0, k.line2) }
+            if g.fill > 1 { p.fill(mut v, x + 1.0, y + CORE - 1.0 - (CORE - 2.0) * u, CORE - 2.0, (CORE - 2.0) * u, mix(k.sink, k.own, 0.75)) }
+            if u > 0.78 { number = k.ink }
+        }
+        p.text(mut v, "$i", x + 4.0, y + 11.0, 8.5, MONO, number, .Left)
+    }
+    // Over all squares, so the frame isn't cut by the next one.
+    for i in 0..c.cores.len() {
+        if !c.cores[i].picked { continue }
+        let at = cell_at(i, c.shape.per, CORE_STEP, CORES_Y)
+        p.frame(mut v, r.x + at.x - 2.25, r.y + at.y - 2.25, CORE + 4.5, CORE + 4.5, 0.0, 1.5, k.fg)
+    }
+    let my = r.y + c.shape.mem_y
+    p.text(mut v, t.memory(), l, my - 6.0, 11.0, TEXT, k.soft, .Left)
+    p.text(mut v, c.mem, e, my - 6.0, 9.5, MONO, k.soft, .Right)
+    let i: u64 = 0
+    for g in c.gigs {
+        let hue = if g.job.is_empty() { mix(k.sink, k.own, 0.75) } else if g.used { k.hue(g.hue) } else { mix(k.sink, k.hue(g.hue), 0.26) }
+        for _n in 0..g.n {
+            if i >= GIGS_DRAWN { break }
+            let at = cell_at(i, c.shape.gigs_per, GIG_STEP, c.shape.mem_y)
+            p.fill(mut v, r.x + at.x, r.y + at.y, GIG, GIG, hue)
+            i += 1
+        }
+    }
+    for _n in 0..c.free {
+        if i >= GIGS_DRAWN { break }
+        let at = cell_at(i, c.shape.gigs_per, GIG_STEP, c.shape.mem_y)
+        p.frame(mut v, r.x + at.x, r.y + at.y, GIG, GIG, 0.0, 0.8, k.line2)
+        i += 1
+    }
+    let dy = r.y + c.shape.disk_y
+    p.text(mut v, t.disk_title(), l, dy - 5.0, 11.0, TEXT, k.soft, .Left)
+    p.text(mut v, c.disk, e, dy - 5.0, 9.5, MONO, k.soft, .Right)
+    p.fill(mut v, l, dy, e - l, 5.0, k.line)
+    p.fill(mut v, l, dy, (e - l) * c.disk_fill.to_f32() / 1000.0, 5.0, if c.disk_fill >= 950 { k.bad } else { k.own })
+    p.text(mut v, c.over_left, r.x, r.y - 14.0, 12.0, TEXT, k.soft, .Left)
+    p.text(mut v, c.over_right, r.x + r.w, r.y - 14.0, 12.0, TEXT, k.soft, .Right)
+}
+
+priv fn pin(p: Pen, at: ui.canvas.Pt, c: ui.Color, hollow: bool, k: Ink, mut v: ui.View<Msg>) {
+    if hollow { p.fill(mut v, at.x - 4.0, at.y - 4.0, 8.0, 8.0, k.bg); p.frame(mut v, at.x - 4.75, at.y - 4.75, 9.5, 9.5, 0.0, 1.5, c) }
+        else { p.fill(mut v, at.x - 4.75, at.y - 4.75, 9.5, 9.5, c) }
+}
+
+/// The ends of the wires and what they say.
+priv fn ends(p: Pen, c: Cord, k: Ink, mut v: ui.View<Msg>) {
+    let col = cord_color(c, k)
+    if c.path.is_empty() { return }
+    let (a, b) = (c.path[0], c.path[c.path.len() - 1])
+    if c.kind == WireKind.Wait {
+        if c.tag.is_empty() { return }
+        pin(p, a, col, true, k, mut v)
+        p.fill(mut v, b.x - 0.75, b.y - 7.0, 1.5, 14.0, col)
+        p.fill(mut v, b.x + 4.25, b.y - 7.0, 1.5, 14.0, col)
+    } else {
+        pin(p, a, col, c.kind == WireKind.Idle, k, mut v)
+        pin(p, b, col, c.kind == WireKind.Idle, k, mut v)
+    }
+    if c.tag.is_empty() { return }
+    let (tw, mw) = (wide(mut v, c.tag, 10.0, MONO), if c.more.is_empty() { 0.0 } else { wide(mut v, c.more, 10.0, MONO) + 6.0 })
+    let w = tw + mw + 12.0
+    p.fill(mut v, c.at.x - w * 0.5, c.at.y - 9.0, w, 18.0, k.bg)
+    let main = match c.kind { .Work => if c.picked { k.fg } else { col }, .Wait => k.fg, .Idle => k.soft, .Lost => k.bad }
+    p.text(mut v, c.tag, c.at.x - w * 0.5 + 6.0, c.at.y + 3.7, 10.0, MONO, main, .Left)
+    p.text(mut v, c.more, c.at.x - w * 0.5 + 12.0 + tw, c.at.y + 3.7, 10.0, MONO, k.soft, .Left)
+}
+
+fn draw_map(m: MapScreen, k: Ink, w: f32, h: f32, mut v: ui.View<Msg>, over: |f32, f32, f32, f32| -> ()) {
+    let p = Pen { cam: eyes(m, w, h), zooming: m.zooming }
+    let size = ui.Size { w, h }
+    let clip = v.style(ui.Style { clip_children: true })
+    let whole = ui.Box { w: .Fixed(w), h: .Fixed(h) }
+    v.stack("map", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
+        let part: u64 = 0
+        while part * CORDS_AT_ONCE < m.cords.len() {
+            v.canvas_static("wires$part", size) { mut c =>
+                for i in part * CORDS_AT_ONCE..(part + 1) * CORDS_AT_ONCE {
+                    if i >= m.cords.len() { break }
+                    let x: view Cord = m.cords[i]
+                    let thick: f32 = if x.picked { 2.6 } else if x.kind == WireKind.Work || x.kind == WireKind.Lost { 1.4 } else { 1.2 }
+                    let base = ui.canvas.StrokeStyle { width: thick * p.cam.z, ink: cord_color(x, k), caps: ui.CAP_ROUND }
+                    let st = if x.kind != WireKind.Wait { base } else { ui.canvas.StrokeStyle { dash_period: (if x.tag.is_empty() { 6.0f32 } else { 8.0f32 }) * p.cam.z, dash_duty: 0.5, caps: ui.CAP_DASH, ..base } }
+                    for n in 1..x.path.len() { c.line(p.cam.to_view(x.path[n - 1]), p.cam.to_view(x.path[n]), st) }
+                }
+            }
+            part += 1
+        }
+        v.stack("chips", whole) { mut v =>
+            for c in m.chips { draw_chip(m.lang, p, c, k, mut v) }
+            for c in m.cords { ends(p, c, k, mut v) }
+        }
+        if m.touched {
+            let bottom = v.style(ui.Style { pad: ui.Insets { left: 28.0, top: h - 28.0, right: 0.0, bottom: 0.0 } })
+            v.row("tools", ui.Box { w: .Hug, h: .Fixed(h), gap: 16.0, style: bottom }) { mut v =>
+                word_button(mut v, "fit", m.lang.show_all(), 12.0, TEXT, k.soft, k.fg, .OnMap { what: .Fit, w, h })
+                word_button(mut v, "tidy", m.lang.tidy(), 12.0, TEXT, k.soft, k.fg, .OnMap { what: .Tidy, w, h })
+            }
+        }
+    }
+    v.on_input { move e =>
+        let (x, y) = (e.x, e.y)
+        let zoom = e.mods.cmd || e.mods.ctrl
+        let what: MapMsg = match e.kind {
+            .Down { button, .. } => if button == ui.Button.Left { .Down { x, y } } else { return .Pass }
+            .Move => {
+                over(x, y, w, h)
+                if m.held { .Move { x, y } } else { return .Pass }
+            }
+            .Up { .. } => .Up { x, y }
+            .Cancel => .Cancel
+            .Wheel { dx, dy, precise } => .Wheel { x, y, dx, dy, zoom, precise }
+            _ => return .Pass
+        }
+        .Send(.OnMap { what, w, h })
+    }
+}

@@ -1,0 +1,92 @@
+/// The processes of one job, as `berth ps ID --json --watch` tells them: one line every 2 seconds.
+/// Everything here comes from inside somebody's container.
+namespace berthapp
+
+pub const PROCS_MAX: u64 = 200
+
+@derive(std.Json, Eq)
+pub struct Process {
+    pub pid: u64 = 0
+    pub ppid: u64 = 0
+    /// The core it was last seen on, -1 when that isn't told.
+    pub core: i64 = -1
+    pub cpu_pct: f64 = 0.0
+    pub rss_mb: f64 = 0.0
+    /// How long it lives.
+    pub seconds: f64 = 0.0
+    pub command: str = ""
+}
+
+@derive(std.Json)
+priv struct ProcLine {
+    id: str = ""
+    time_ms: i64 = 0
+    more: f64 = 0.0
+    procs: Option<Vec<Process>>
+}
+
+@derive(Copy, Eq)
+pub enum ProcPhase {
+    /// Nobody has asked, or the job is over.
+    Idle
+    Opening
+    Live
+    /// This `berth` or the agent on that machine knows no such table.
+    Absent
+}
+
+pub struct Procs {
+    pub phase: ProcPhase = .Idle
+    pub list: Vec<Process> = []
+    /// So many more are running than were sent.
+    pub more: u64 = 0
+}
+
+/// Takes one line. False when it isn't such a table: an old `berth` answers `ps` with the state of
+/// the fleet.
+pub fn Procs.line(mut p: Procs, bytes: [u8]) -> bool {
+    let got = (try std.json.decode_bytes<ProcLine>(bytes)).ok()
+    if got is .Some(l) {
+        if l.procs is .Some(ps) {
+            p.list = []
+            for x in ps { if p.list.len() < PROCS_MAX { p.list.push(x.clone()) } }
+            p.more = if l.more > 0.0 && l.more < 1.0e6 { l.more.to_u64() } else { 0 }
+            p.phase = .Live
+            return true
+        }
+    }
+    p.phase = .Absent
+    p.list = []
+    false
+}
+
+/// How deep each process hangs in the tree. A parent comes before its children; one that isn't in
+/// the list doesn't count.
+pub fn depths(ps: Vec<Process>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..ps.len() {
+        let d: u64 = 0
+        if ps[i].ppid != 0 {
+            let k = i
+            while k > 0 {
+                k -= 1
+                if ps[k].pid == ps[i].ppid { d = out[k] + 1; break }
+            }
+        }
+        out.push(if d > 12 { 12 } else { d })
+    }
+    out
+}
+
+/// The path of the program is of no interest: `/usr/local/go/bin/go vet` is `go vet`.
+pub fn without_path(command: str) -> str {
+    let end: u64 = 0
+    let from: u64 = 0
+    while end < command.len() && command.byte(end) != ' ' {
+        if command.byte(end) == '/' { from = end + 1 }
+        end += 1
+    }
+    if command.is_empty() || command.byte(0) != '/' || from >= end { return command.clone() }
+    let rest: view str = command[from..]
+    "$rest"
+}

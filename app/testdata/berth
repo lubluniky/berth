@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""A stand-in for `berth` that speaks berth/docs/status-json.md without touching any network.
+
+What it does is chosen by the file named in BERTH_FAKE_MODE_FILE (read again before every line, so
+a test can change its mind while the app runs), else by BERTH_FAKE_MODE:
+
+  ok        a busy fleet (the default)
+  calm      a fleet where nothing changes between two snapshots
+  empty     no machines yet
+  fleet     2 macs and 4 servers: one is out of work, one is lost, tasks wait
+  idle      the same fleet without a single task
+  big       2 macs and 12 servers with 40 tasks
+  crowd     the busy fleet and tasks from 3000 macs nobody has heard of, one with a name of 131 KB
+  watch     one server for tasks and two machines that are only watched, one of them lost
+  all       every kind of machine at once, all of them well: 2 servers, a spare one, 2 watched, 2 macs
+            with labels, one of which has a long name
+  asleep    the same, and one mac sleeps
+  silent    the same, and one server is silent
+  eight     the same with one more server
+  macs      only the two macs
+  problems  one server is lost, one is overloaded, tasks wait for long
+  denied    a server doesn't let this mac in, and the CLI has just started: it knows sizes only
+  lost      a machine leaves the answer after the third snapshot
+  slow      the first line comes after 5 seconds
+  late      the first line comes after 15 seconds
+  hang      prints two snapshots and then says nothing
+  mute      never prints anything
+  broken    every second line is torn
+  garbage   prints no JSON at all
+  newer     speaks schema 2
+  crash     prints two snapshots and dies with a message on stderr
+  dead      dies at once
+  hostile   texts full of control characters, and names that look like options
+  refuse    actions are refused
+  stuck     actions never answer
+  two       a second server with 32 cores and 256 GB, and tasks on the spare machines
+  old       the busy fleet with agents that know nothing of cores: no `cpus`, `boot_ms` or `tracks`, and
+            `ps` answers with the state of the fleet
+  gpu       every kind of machine and one rented GPU machine
+  gpus      the same with three of them, two warnings, a state and a warning nobody knows, and holes in what is told
+  reborn    the same as `watch`, and the agent has just been started again: tasks are remembered, loads for 2 minutes only
+  self      the same as `all`, and some tasks were started on the servers themselves
+  demo      the fleet of the pictures in the README: 3 servers, 2 macs, 8 tasks, 2 more in the queue, a failure in the history
+  file      a recorded answer, read from BERTH_FAKE_FILE: {"snapshot": .., "logs": {id: [..]}, "procs": {id: [..]}}
+
+BERTH_FAKE_LOG, when set, gets one line per start: the arguments.
+"""
+import hashlib, json, os, signal, sys, time
+
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+T0 = int(time.time() * 1000)
+WATCHING = "--watch" in sys.argv
+STATE = os.environ.get("BERTH_FAKE_STATE", "")
+
+
+def mode():
+    try:
+        with open(os.environ["BERTH_FAKE_MODE_FILE"]) as f:
+            return f.read().strip() or "ok"
+    except (KeyError, OSError):
+        return os.environ.get("BERTH_FAKE_MODE", "ok")
+
+
+def state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"drained": [], "stopped": []}
+
+
+def server(name, cls, cpu, limit, mem, mem_limit, disk, disk_limit, **more):
+    m = dict(name=name, kind="server", **{"class": cls}, state="online", error="", self=False,
+             latency_ms=38, agent_version="0.1.0", cpu_total=cpu, cpu_limit=limit, cpu_reserved=0,
+             cpu_used=0.4, mem_total_mb=mem, mem_limit_mb=mem_limit, mem_reserved_mb=0,
+             mem_used_mb=2100, disk_total_gb=disk, disk_limit_gb=disk_limit, disk_reserved_gb=0,
+             disk_used_gb=60, disk_store_gb=18, disk_tasks_gb=4)
+    m.update(more)
+    return m
+
+
+def job(id, machine, agent, client, project, command, cpu, mem, used, mem_used, age_s, **more):
+    j = dict(id=id, machine=machine, state="running", agent=agent, client=client, project=project,
+             command=command, image="berth/base", keep=False, cpu=cpu, mem_mb=mem, disk_gb=20,
+             cpu_used=used, mem_used_mb=mem_used, disk_used_mb=900, created_ms=T0 - age_s * 1000 - 4000,
+             started_ms=T0 - age_s * 1000, expires_ms=0)
+    j.update(more)
+    return j
+
+
+def past(n, id, machine, agent, client, project, command, result, code, took_s, cpu=4, mem=8192, peak=3100):
+    end = T0 - n * 420_000 - 60_000
+    return dict(id=id, machine=machine, agent=agent, client=client, project=project, command=command,
+                result=result, exit_code=code, cpu=cpu, mem_mb=mem, mem_peak_mb=peak, cpu_seconds=212.5,
+                started_ms=end - took_s * 1000, finished_ms=end, duration_ms=took_s * 1000)
+
+
+STEP = 2000
+HOUR_STEPS = 1800
+
+
+def chance(*what):
+    """The same number between 0 and 1 for the same words."""
+    return int.from_bytes(hashlib.blake2b(repr(what).encode(), digest_size=4).digest(), "big") / 2**32
+
+
+def cores_of(text):
+    out = []
+    for part in text.split(","):
+        a, _, b = part.partition("-")
+        out += range(int(a), int(b or a) + 1)
+    return out
+
+
+def give_cores(machines, jobs, history):
+    """What a new agent adds: which cores every task had, which of them tasks can get, and the last boot."""
+    for x in machines:
+        n = int(x["cpu_total"])
+        if x["kind"] != "server" or n < 1:
+            continue
+        x["cpus_tasks"] = f"{min(1, n - 1)}-{n - 1}"
+        x.setdefault("boot_ms", T0 - 1_260_000 if x["class"] == "primary" else T0 - 9 * 86_400_000)
+        free = {c: 0 for c in cores_of(x["cpus_tasks"])}
+        mine = [j for j in history + jobs if j["machine"] == x["name"]]
+        for j in sorted(mine, key=lambda j: j.get("finished_ms") is None and j["created_ms"] or j["started_ms"]):
+            start = j["started_ms"] if "finished_ms" in j else j["created_ms"]
+            want = max(1, min(int(j["cpu"]), len(free)))
+            idle = [c for c in free if free[c] <= start]
+            got = sorted((idle or list(free))[:want])  # No core ever belongs to two tasks, as in berth.
+            for c in got:
+                free[c] = max(free[c], j.get("finished_ms", T0 + 10**9))
+            j["cpus"] = f"{got[0]}-{got[-1]}" if len(got) > 1 and got[-1] - got[0] == len(got) - 1 else ",".join(map(str, got))
+
+
+def tracks(machines, jobs, history, now, steps, macs=False):
+    """The record of the last `steps` steps. Only a primary server tells about every core. `berth` never
+    tells about macs, the app remembers them itself: `macs` stands for an app that has run for an hour."""
+    last = now // STEP
+    ends = [(last - steps + 1 + i) * STEP for i in range(steps)]
+    out = []
+    for x in machines:
+        if (x["kind"] != "server" and not macs) or x["state"] == "offline":
+            continue
+        n, name = int(x["cpu_total"]), x["name"]
+        boot = x.get("boot_ms", 0)
+        down = [boot - 24_000 < e <= boot for e in ends]
+        t = dict(machine=name, from_ms=ends[0], step_ms=STEP)
+        total = [int(10 * x["cpu_used"] * (0.6 + 0.8 * chance(name, e // 14_000))) for e in ends]
+        if x["class"] == "primary":
+            rows, sums = [], [0] * steps
+            for c in range(n):
+                own = [(j["started_ms"], j.get("finished_ms", now), j["id"], j.get("busy", 0.25 + 0.6 * chance(j["id"])), 0.6 if "busy" in j else 0)
+                       for j in history + jobs if j["machine"] == name and j["started_ms"] and c in cores_of(j["cpus"])]
+                row = []
+                for i, e in enumerate(ends):
+                    if down[i]:
+                        row.append(".")
+                        continue
+                    level = int(1 + 4 * chance(name, e // 8000)) if c == 0 else 0
+                    for a, b, id, busy, least in own:
+                        if a < e <= b + STEP:
+                            level = int(10.9 * (least + (1 - least) * chance(id, c, e // 4000))) if chance(id, c, e // 10_000) < busy else 0
+                    sums[i] += level
+                    row.append(chr(97 + level))
+                rows.append("".join(row))
+            t["cores"], total = rows, sums
+        t["total"] = [-1 if down[i] else v for i, v in enumerate(total)]
+        out.append(t)
+    return out
+
+
+def recorded():
+    with open(os.environ["BERTH_FAKE_FILE"]) as f:
+        return json.load(f)
+
+
+def demo(n):
+    """A usual afternoon. The queue waits because `bear` has 5 cores left and the first task wants 16."""
+    wobble = ((n * 7) % 10) / 10
+    long_ago = T0 - 9 * 86_400_000
+    machines = [
+        server("bear", "primary", 32, 31, 257000, 230000, 930, 400, cpu_used=19.6 + wobble, mem_used_mb=58000, disk_used_gb=312,
+               disk_store_gb=96, disk_tasks_gb=41, latency_ms=24, boot_ms=long_ago, free=dict(cpu=5, mem_mb=163_840)),
+        server("fox", "primary", 8, 7, 32000, 28000, 460, 200, cpu_used=4.3 + wobble / 2, mem_used_mb=11800, disk_used_gb=148,
+               disk_store_gb=37, disk_tasks_gb=12, latency_ms=31, boot_ms=long_ago, free=dict(cpu=1, mem_mb=13_312)),
+        server("otter", "guest", 18, 8, 96000, 32000, 1200, 150, cpu_used=5.4 + wobble / 2, mem_used_mb=41000, disk_used_gb=480,
+               disk_store_gb=31, disk_tasks_gb=9, boot_ms=long_ago),
+    ]
+    for name, here, cores, used, mem, mem_used, disk_used in [("desk", True, 10, 1.7, 24576, 11200, 298), ("laptop", False, 8, 1.1, 16384, 9300, 211)]:
+        machines.append(dict(name=name, kind="launcher", **{"class": ""}, state="online", error="", self=here, latency_ms=0, agent_version="0.1.0",
+                             cpu_total=cores, cpu_limit=0, cpu_reserved=0, cpu_used=used + wobble / 2, mem_total_mb=mem, mem_limit_mb=0, mem_reserved_mb=0,
+                             mem_used_mb=mem_used, disk_total_gb=460, disk_limit_gb=0, disk_reserved_gb=0, disk_used_gb=disk_used))
+    until = T0 + 90_000
+    jobs = [
+        job("bear-6w2hq8", "bear", "shop-api", "laptop", "shop", "go test ./... -race", 4, 8192, 3.4, 2900, 187, expires_ms=until),
+        job("bear-t41nce", "bear", "docs-check", "desk", "site", "npx playwright test --workers=4", 4, 12288, 2.6, 6900, 1330, expires_ms=until),
+        job("bear-k3m9xa", "bear", "atlas-tests", "desk", "atlas", "pnpm i && pnpm test", 8, 16384, 6.8, 9400, 512, expires_ms=until),
+        job("bear-0pz7vd", "bear", "atlas-tests", "desk", "atlas", "cargo build --release", 8, 16384, 7.1, 11200, 236, expires_ms=until),
+        job("bear-r85fuj", "bear", "atlas-tests", "laptop", "atlas", "tsc --noEmit", 2, 4096, 1.6, 1500, 41, expires_ms=until),
+        job("fox-2cy6bn", "fox", "docs-check", "desk", "site", "npm run build", 4, 8192, 3.1, 3800, 74, expires_ms=until),
+        job("fox-9ds4lm", "fox", "shop-api", "laptop", "shop", "golangci-lint run", 2, 4096, 1.7, 1900, 23, expires_ms=until),
+        job("otter-h7e1gw", "otter", "shop-api", "laptop", "shop", "go test ./store -bench .", 4, 8192, 3.8, 2400, 655, expires_ms=until),
+    ]
+    queue = [
+        dict(request_id="q-4vka", agent="atlas-tests", client="desk", project="atlas", command="pnpm test:e2e --shards 16", cpu=16, mem_mb=32768,
+             since_ms=T0 - 372_000, machines=["bear"]),
+        dict(request_id="q-m0r2", agent="docs-check", client="desk", project="site", command="npm run build:all", cpu=8, mem_mb=16384,
+             since_ms=T0 - 65_000, machines=["bear"]),
+    ]
+
+    def gone(id, agent, client, project, command, cpu, ended_s, took_s, result="ok", code=0, mem=8192, peak=3100):
+        end = T0 - ended_s * 1000
+        return dict(id=id, machine=id.split("-")[0], agent=agent, client=client, project=project, command=command, result=result, exit_code=code, cpu=cpu,
+                    mem_mb=mem, mem_peak_mb=peak, cpu_seconds=round(0.7 * cpu * took_s, 1), started_ms=end - took_s * 1000, finished_ms=end, duration_ms=took_s * 1000)
+    history = [
+        gone("bear-u1g5sy", "atlas-tests", "laptop", "atlas", "pnpm lint", 2, 58, 34),
+        gone("fox-x8b3ot", "docs-check", "desk", "site", "npm run build", 4, 92, 143),
+        gone("bear-w6j0ze", "shop-api", "laptop", "shop", "go test ./... -race", 4, 224, 201, "failed", 1),
+        gone("bear-c9q2ri", "atlas-tests", "desk", "atlas", "cargo test --workspace", 8, 268, 418),
+        gone("fox-5nl7ka", "shop-api", "laptop", "shop", "go vet ./...", 2, 291, 19),
+        gone("bear-y3f8hp", "docs-check", "desk", "site", "npx lychee docs", 4, 540, 96),
+        gone("fox-e4u1mv", "docs-check", "desk", "site", "npm run build", 4, 610, 151),
+        gone("bear-g7d6tw", "atlas-tests", "desk", "atlas", "pnpm i && pnpm test", 8, 742, 497),
+        gone("otter-a2s9xk", "shop-api", "laptop", "shop", "go test ./store -bench .", 4, 790, 380),
+        gone("bear-b0z4qc", "shop-api", "laptop", "shop", "go build ./cmd/shop", 4, 860, 74),
+        gone("bear-n5i8le", "atlas-tests", "laptop", "atlas", "vitest run --coverage", 6, 1010, 264, "oom", 137, 4096, 4096),
+        gone("fox-j6r3dg", "shop-api", "laptop", "shop", "golangci-lint run", 2, 1140, 88),
+        gone("bear-v2o7yf", "docs-check", "desk", "site", "npm run build:all", 8, 1290, 352),
+        gone("bear-s8k1nb", "atlas-tests", "desk", "atlas", "cargo build --release", 8, 1330, 311),
+        gone("bear-m4c5ju", "shop-api", "laptop", "shop", "go test ./... -race", 4, 1405, 188),
+        gone("bear-d3x6ga", "atlas-tests", "desk", "atlas", "cargo test --workspace", 8, 1660, 402),
+        gone("bear-q1w9er", "shop-api", "laptop", "shop", "go test ./... -race", 4, 1610, 243),
+        gone("fox-z9h2pa", "docs-check", "desk", "site", "npm run build", 4, 1600, 147),
+    ]
+    # As busy as the numbers say: a working core is at 80 % on average.
+    for j in jobs + history:
+        j["busy"] = min(0.95, j.get("cpu_used", 0.62 * j["cpu"]) / j["cpu"] / 0.8)
+    return machines, jobs, queue, history
+
+
+DEMO_PROCS = [(2101, 0, 13, 0, 8, 512, "/.berth/init box-init"), (2140, 2101, 13, 0, 3, 511, "/bin/bash -c pnpm i && pnpm test"),
+              (2466, 2140, 14, 2, 96, 431, "node pnpm test"), (2502, 2466, 15, 31, 318, 430, "node vitest run"),
+              (2519, 2502, 16, 168, 1720, 429, "node vitest worker 1"), (2520, 2502, 17, 159, 1680, 429, "node vitest worker 2"),
+              (2521, 2502, 18, 163, 1812, 429, "node vitest worker 3"), (2522, 2502, 20, 157, 1644, 429, "node vitest worker 4")]
+DEMO_LOG = ["berth: 8 cores, 16 GB on bear", "Packages: +1184", "Done in 41.2s", "> atlas@2.4.0 test", "> vitest run", ""] + [
+    f" ✓ {name}.test.ts ({n} tests) {ms}ms" for name, n, ms in [
+        ("geo/tile", 31, 412), ("geo/route", 18, 655), ("geo/bounds", 24, 97), ("store/index", 42, 1204), ("store/merge", 16, 388), ("store/undo", 11, 141),
+        ("api/search", 27, 931), ("api/places", 22, 604), ("api/session", 9, 212), ("view/layers", 35, 778), ("view/labels", 14, 326), ("view/theme", 8, 64)]]
+
+
+def snapshot(m, n, interval):
+    now = int(time.time() * 1000)
+    if m == "file":
+        s = recorded()["snapshot"]
+        s["time_ms"] += now - T0
+        for x in s["machines"]:
+            x["last_seen_ms"] = s["time_ms"]
+        if n > 1:
+            s.pop("tracks")
+        return s
+    wobble = 0 if m == "calm" else ((n * 7) % 10) / 10
+    machines = [
+        server("bear", "primary", 32, 30, 257000, 230000, 930, 400, cpu_used=9.4 + wobble, mem_used_mb=31000, disk_used_gb=210, disk_store_gb=64, disk_tasks_gb=25),
+        server("otter", "guest", 18, 8, 96000, 32000, 1200, 150, cpu_used=3.2 + wobble / 2, mem_used_mb=41000, disk_used_gb=480, disk_store_gb=31, disk_tasks_gb=9),
+        dict(name="desk", kind="launcher", **{"class": ""}, state="online", error="", self=True, latency_ms=0,
+             agent_version="0.1.0", cpu_total=10, cpu_limit=0, cpu_reserved=0, cpu_used=2.3 + wobble,
+             mem_total_mb=24576, mem_limit_mb=0, mem_reserved_mb=0, mem_used_mb=11200, disk_total_gb=460,
+             disk_limit_gb=0, disk_reserved_gb=0, disk_used_gb=398),
+        dict(name="laptop", kind="launcher", **{"class": ""}, state="offline", error="no news from this machine", error_code="silent", self=False, latency_ms=0,
+             agent_version="0.1.0", cpu_total=8, cpu_limit=0, cpu_reserved=0, cpu_used=1.4, mem_total_mb=16384,
+             mem_limit_mb=0, mem_reserved_mb=0, mem_used_mb=9300, disk_total_gb=460, disk_limit_gb=0,
+             disk_reserved_gb=0, disk_used_gb=301),
+    ]
+    jobs = [
+        job("bear-7f3k2m", "bear", "atlas-tests", "desk", "atlas", "pnpm i && pnpm test", 4, 8192, 3.1 + wobble, 2100, 185),
+        job("bear-1c9x4p", "bear", "docs-check", "desk", "site", "npx playwright test --workers=4", 8, 16384, 5.2, 6900, 1330),
+        job("otter-3dd01k", "otter", "shop-api", "laptop", "shop", "go test ./... -race", 4, 8192, 2.7, 1800, 42),
+        job("bear-88mzq2", "bear", "blog-draft", "laptop", "blog", "", 2, 4096, 0, 340, 0, state="idle",
+            keep=True, started_ms=0, created_ms=T0 - 5_400_000, expires_ms=T0 + 7_200_000),
+    ]
+    queue = [dict(request_id="q-9d2k", agent="wiki-images", client="desk", project="wiki", command="npm run render",
+                  cpu=24, mem_mb=65536, since_ms=T0 - 95_000, machines=["bear"])]
+    history = [
+        past(0, "bear-2kd91x", "bear", "atlas-tests", "desk", "atlas", "go test ./...", "ok", 0, 131),
+        past(1, "bear-0aa3fd", "bear", "docs-check", "desk", "site", "npm run build", "failed", 1, 48),
+        dict(past(2, "bear-3cr4sh", "bear", "docs-check", "desk", "site", "npx tsx --test", "failed", 1, 96), crash="node: SIGTRAP"),
+        past(2, "otter-77ab2c", "otter", "shop-api", "laptop", "shop", "docker build .", "evicted", 137, 610),
+        past(3, "bear-5tt0re", "bear", "wiki-images", "desk", "wiki", "npm run render", "oom", 137, 905, 8, 16384, 16384),
+        past(4, "bear-9qq1zz", "bear", "atlas-tests", "desk", "atlas", "pnpm lint", "ok", 0, 22),
+        past(5, "bear-6gh2hh", "bear", "blog-draft", "laptop", "blog", "npm run e2e", "timeout", 124, 1800),
+        past(6, "otter-1op8ww", "otter", "shop-api", "laptop", "shop", "go vet ./...", "stopped", 143, 15),
+    ] + [past(7 + i, f"bear-old{i:03}", "bear", "atlas-tests", "desk", "atlas", "go test ./...", "ok", 0, 60 + i) for i in range(23)]
+
+    if m in ("fleet", "idle", "big"):
+        names = ["bear", "fox", "owl", "wolf"] if m != "big" else [
+            "bear", "crane", "deer", "eagle", "fox", "heron", "lynx", "moose", "otter", "owl", "raven", "wolf"]
+        macs = [dict(x, state="online", error="", error_code="") for x in machines[2:]]
+        sizes = [(32, 30, 257000, 230000), (8, 7, 32000, 28000), (16, 14, 64000, 56000), (4, 3, 8000, 6000)]
+        machines = macs + [server(x, "guest" if i % 4 == 1 else "primary", *sizes[i % 4], 930, 400, cpu_used=0.6 + wobble + i / 3)
+                           for i, x in enumerate(names)]
+        by_name = {x["name"]: x for x in machines}
+        lost = [] if m == "idle" else ["wolf"] if m == "fleet" else ["raven"]
+        for x in lost:
+            by_name[x].update(state="offline", error="no link", error_code="unreachable", last_seen_ms=now - 260_000)
+        if m != "idle":
+            by_name["owl"].update(state="draining")
+        if m == "big":
+            by_name["heron"].update(state="pressured", cpu_used=6.9)
+        what = ["pnpm i && pnpm test", "go test ./... -race", "npm run build", "npx playwright test", "docker build ."]
+        count = {"idle": 0, "fleet": 6, "big": 40}[m]
+        # The smallest servers and the one on its way out get few.
+        spread = ["bear", "bear", "fox", "bear", "wolf", "owl"] if m != "big" else [x for x in names if x not in ("lynx",)]
+        jobs = [job(f"{spread[i % len(spread)]}-{i:02}", spread[i % len(spread)], f"agent-{i}", "laptop" if i % 3 == 1 else "desk",
+                    "site" if i % 2 else "atlas", what[i % 5], 1 if i % 3 else 2, 2048, 0.8, 700, 40 + 37 * i) for i in range(count)]
+        queue = [dict(queue[0], request_id=f"q-{i}", client="desk" if i % 2 else "laptop", machines=["bear", "fox"][: 1 + i % 2],
+                      since_ms=T0 - 95_000 * (i + 1)) for i in range({"idle": 0, "fleet": 2, "big": 5}[m])]
+    if m == "empty":
+        machines, jobs, queue, history = machines[2:3], None, None, None
+    if m == "crowd":
+        jobs += [job(f"bear-c{i:04}", "bear", "agent", f"a-stranger-{i:04}", "site", "true", 0, 1, 0, 1, 5) for i in range(2999)]
+        jobs.append(job("bear-long", "bear", "agent", "x" * 131_072, "site", "true", 0, 1, 0, 1, 5))
+    if m in ("watch", "reborn"):
+        def seen(name, cpu, used, mem, mem_used, disk, disk_used, **more):
+            return dict(server(name, "", cpu, 0, mem, 0, disk, 0, kind="watched", cpu_used=used, mem_used_mb=mem_used, disk_used_gb=disk_used, disk_store_gb=0, disk_tasks_gb=0), **more)
+        machines = [machines[0], seen("barn", 12, 3.1 + wobble, 48000, 21000, 480, 300),
+                    seen("mill", 8, 0, 32000, 9000, 240, 90, state="offline", error="ssh: no answer", error_code="unreachable", last_seen_ms=now - 260_000)] + machines[2:]
+        jobs = [j for j in jobs if j["machine"] == "bear"]
+    if m in ("all", "asleep", "silent", "eight", "macs", "gpu", "gpus", "self"):
+        def seen(name, cpu, used, mem, mem_used, disk, disk_used):
+            return server(name, "", cpu, 0, mem, 0, disk, 0, kind="watched", cpu_used=used, mem_used_mb=mem_used, disk_used_gb=disk_used, disk_store_gb=0, disk_tasks_gb=0)
+        bear, guest, desk, laptop = machines
+        desk.update(label="Desk")
+        laptop.update(name="laptop-with-a-long-name", label="Laptop", state="online", error="", error_code="")
+        fox = server("fox", "primary", 8, 7, 32000, 28000, 460, 200, cpu_used=1.1 + wobble / 4, mem_used_mb=6400,
+                     disk_store_gb=0, disk_tasks_gb=0)  # an agent that doesn't tell yet
+        machines = [bear, fox, guest, seen("barn", 12, 3.1 + wobble, 48000, 21000, 480, 300),
+                    seen("mill", 8, 1.2, 32000, 9000, 240, 90), desk, laptop]
+        for x in jobs + queue + history:
+            if x["client"] == "laptop":
+                x["client"] = laptop["name"]
+        if m == "self":
+            for x in jobs[1:3] + history[:3]:
+                x.update(agent="shop-api", client="root")
+        if m == "eight":
+            machines.insert(2, server("owl", "primary", 16, 14, 64000, 56000, 930, 400, cpu_used=4.2, mem_used_mb=17000, disk_used_gb=620,
+                                      disk_store_gb=164, disk_tasks_gb=104))
+        if m == "asleep":
+            laptop.update(state="offline", error="no news from this machine", error_code="silent")
+        if m == "silent":
+            bear.update(state="offline", error="no link", error_code="unreachable", last_seen_ms=now - 260_000)
+        if m == "macs":
+            machines, jobs, queue, history = [desk, laptop], [], [], []
+    if m == "two":
+        machines[0].update(cpu_total=18, cpu_limit=17, mem_total_mb=96000, mem_limit_mb=88000)
+        machines.insert(1, server("oak", "primary", 32, 31, 262000, 246000, 1900, 900, cpu_used=17.2 + wobble, mem_used_mb=88000, disk_used_gb=410))
+        jobs += [job(f"oak-{i:02}ab3c", "oak", f"agent-{i}", "desk", ["atlas", "site", "shop", "wiki", "blog", "mail", "-"][i % 7],
+                     "go test ./...", 4 if i % 2 else 2, 8192, 1.7, 2300, 60 + 170 * i, expires_ms=T0 + 90_000 + 40_000 * i) for i in range(9)]
+        history += [past(i // 3, f"oak-h{i:02}xyz", "oak", "docs-check", "desk", "site", "npm run build", "failed" if i % 5 == 0 else "ok", int(i % 5 == 0), 50 + 9 * i) for i in range(12)]
+        history.sort(key=lambda p: -p["finished_ms"])
+    if m == "problems":
+        machines[1].update(state="offline", error="no link to otter: Operation timed out", error_code="unreachable",
+                           last_seen_ms=now - 260_000)
+        machines.insert(1, server("wolf", "primary", 16, 14, 64000, 56000, 480, 300, state="pressured",
+                                  cpu_used=15.6, mem_used_mb=61000, disk_used_gb=460))
+        queue[0]["since_ms"] = T0 - 1_260_000
+    if m == "denied":
+        machines[1].update(state="offline", error="permission denied (publickey)", error_code="denied",
+                           last_seen_ms=now - 4_000_000, cpu_used=0)
+        jobs = [j for j in jobs if j["machine"] != "otter"]
+    if m == "lost" and n >= 3:
+        machines = [x for x in machines if x["name"] != "otter"]
+        jobs = [j for j in jobs if j["machine"] != "otter"]
+    if m == "hostile":
+        nasty = "\u001b[31mкрасный\u001b[0m\n\u202eтекст\u202c " + "длинно " * 200
+        machines[0].update(name="--all")
+        jobs[0].update(id="--force", project=nasty, command=nasty, agent=nasty, machine="--all")
+        machines[1].update(state="offline", error=nasty)
+
+    if m == "demo":
+        machines, jobs, queue, history = demo(n)
+
+    st = state()
+    jobs = [j for j in jobs or [] if j["id"] not in st["stopped"]]
+    for x in machines:
+        x.setdefault("last_seen_ms", now - 1000 if x["state"] != "offline" else now - 3_600_000)
+        mine = [j for j in jobs if j["machine"] == x["name"]]
+        if x["kind"] == "server":
+            x["cpu_reserved"] = sum(j["cpu"] for j in mine)
+            x["mem_reserved_mb"] = sum(j["mem_mb"] for j in mine)
+            x["disk_reserved_gb"] = sum(j["disk_gb"] for j in mine)
+        if x["name"] in st["drained"]:
+            x["state"] = "draining"
+    history = history or []
+    more = {}
+    if m in ("gpu", "gpus"):
+        more["gpus"], more["gpu_warnings"] = rented(m == "gpus", now)
+    if m not in ("old", "crowd"):
+        give_cores(machines, jobs, history)
+        if m == "reborn":
+            machines[0]["boot_ms"] = T0 - 9 * 86_400_000
+        if WATCHING:
+            more["tracks"] = tracks(machines, jobs, history, now, (60 if m == "reborn" else HOUR_STEPS) if n == 1 else 1 + 2 * int(interval / STEP), m == "demo")
+    return dict(**more, schema=2 if m == "newer" else 1, time_ms=now, interval_ms=interval, machines=machines,
+                boxes=jobs, queue=queue, history=history, later="unknown fields are skipped")
+
+
+def rented(many, now):
+    """Machines with GPUs. Nothing is rented here: these are only words."""
+    one = dict(id="gpu-ab12cd", type="RTX 4090", count=1, agent="docs-check", client="desk", state="busy", image="runpod/pytorch:2.4",
+               disk_gb=50, created_ms=T0 - 5_100_000, expires_ms=now + 1_790_000, keep=False, keep_until_ms=0,
+               cost_per_hour=0.69, spent=0.99, last_seen_ms=now - 12_000,
+               cards=[dict(util_pct=87, mem_used_mb=17_300, mem_total_mb=24_564, temp_c=67, power_w=388.4, power_limit_w=450)], cards_ms=now - 9_000)
+    if not many:
+        return [one], []
+    two = dict(one, id="gpu-77xk0p", type="A100 SXM", count=2, agent="wiki-images", client="laptop-with-a-long-name", state="unguarded", keep=True,
+               keep_until_ms=T0 + 7_200_000, expires_ms=T0 + 7_200_000, cost_per_hour=3.78, spent=96.4, created_ms=T0 - 91_800_000,
+               cards=[dict(util_pct=u, mem_used_mb=61_000, mem_total_mb=81_920, temp_c=58, power_w=300, power_limit_w=400) for u in (99, 31)])
+    three = dict(id="gpu-q0q0q0", type="", agent="", client="", state="napping", later=[1, 2])
+    return [one, two, three], [dict(code="old", gpu="gpu-77xk0p", text="gpu-77xk0p is 25 h old"), dict(code="silent", gpu="gpu-77xk0p", text="its guard is silent"),
+                               dict(code="novelty", text="something new")]
+
+
+def ps(args):
+    m = mode()
+    if m == "old":
+        return status(["status", "--json"])
+    id = args[1]
+    if m == "file":
+        rows = recorded()["procs"].get(id)
+    elif m == "demo":
+        rows = [dict(zip(("pid", "ppid", "core", "cpu_pct", "rss_mb", "seconds", "command"), r)) for r in DEMO_PROCS]
+    else:
+        rows = [(3101, 0, 1, 0, 8, 190, "/.berth/init box-init"), (3155, 3101, 1, 0, 3, 188, "/bin/bash -c go test ./... -race"),
+                (3160, 3155, 2, 41, 64, 187, "/usr/local/go/bin/go test ./... -race"), (3302, 3160, 3, 308, 410, 12, "/tmp/go-build71/b001/client.test -test.timeout=10m"),
+                (3303, 3160, 4, 96, 120, 11, "/tmp/go-build71/b002/agent.test -test.timeout=10m"), (3410, 3303, 4, 7, 18, 2, "git status --porcelain")]
+        rows = [dict(zip(("pid", "ppid", "core", "cpu_pct", "rss_mb", "seconds", "command"), r)) for r in rows]
+    if rows is None:
+        sys.exit(f"berth: there is no task {id}")
+    n = 0
+    while True:
+        out = rows if m in ("calm", "file", "demo") else [dict(r, seconds=r["seconds"] + 2 * n, cpu_pct=int(r["cpu_pct"] * (0.7 + 0.6 * chance(r["pid"], n)))) for r in rows]
+        print(json.dumps(dict(id=id, time_ms=int(time.time() * 1000), more=0, procs=out), ensure_ascii=False), flush=True)
+        if "--watch" not in args:
+            return
+        n += 1
+        time.sleep(2)
+
+
+def status(args):
+    interval = 2.0
+    if "--interval" in args:
+        interval = float(args[args.index("--interval") + 1])
+    n = 0
+    while True:
+        m = mode()
+        n += 1
+        if m == "dead":
+            sys.exit("berth: no settings: ~/.config/berth/config.toml")
+        if m in ("slow", "late") and n == 1:
+            time.sleep(5 if m == "slow" else 15)
+        if m == "mute" or (m == "hang" and n > 2):
+            time.sleep(0.5)
+            continue
+        if m == "crash" and n > 2:
+            sys.exit("berth: internal error: lost the socket of the agent")
+        line = json.dumps(snapshot(m, n, int(interval * 1000)), ensure_ascii=False)
+        if m == "garbage":
+            line = "Welcome to Berth! Everything is fine."
+        if m == "broken" and n % 2 == 0:
+            line = line[: len(line) // 2]
+        print(line, flush=True)
+        if "--watch" not in args:
+            return
+        time.sleep(interval)
+
+
+def logs(args):
+    if mode() in ("file", "demo"):
+        for x in DEMO_LOG if mode() == "demo" else recorded()["logs"].get(args[1], []):
+            print(x, flush=True)
+        while "--follow" in args:
+            time.sleep(1)
+        return
+    for i in range(40):
+        print(f"[{i:03}] ✓ packages/core/test/unit_{i}.spec.ts ({12 + i} tests)")
+    print("    at Object.<anonymous> (packages/core/src/index.ts:41:7)", flush=True)
+    i = 40
+    while "--follow" in args:
+        time.sleep(1.0)
+        if mode() == "calm":
+            continue
+        print(f"[{i:03}] ✓ packages/api/test/route_{i}.spec.ts ({i} tests)", flush=True)
+        i += 1
+
+
+def act(verb, target):
+    m = mode()
+    if m == "stuck":
+        time.sleep(600)
+    time.sleep(0.8)
+    if m == "refuse":
+        print(json.dumps({"ok": False, "error": "the agent on the server did not answer in 15 seconds"}, ensure_ascii=False))
+        sys.exit(1)
+    st = state()
+    if verb == "stop":
+        st["stopped"].append(target)
+    if verb == "drain":
+        st["drained"].append(target)
+    if verb == "undrain":
+        st["drained"] = [x for x in st["drained"] if x != target]
+    if STATE:
+        with open(STATE, "w") as f:
+            json.dump(st, f)
+    print('{"ok":true}')
+
+
+def main():
+    args = sys.argv[1:]
+    if os.environ.get("BERTH_FAKE_LOG"):
+        with open(os.environ["BERTH_FAKE_LOG"], "a") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {' '.join(args)}\n")
+    if args[:1] == ["status"]:
+        status(args)
+    elif args[:1] == ["ps"]:
+        ps(args)
+    elif args[:1] == ["logs"]:
+        logs(args)
+    elif args and args[0] in ("stop", "drain", "undrain"):
+        act(args[0], args[1])
+    else:
+        sys.exit("usage: berth status|ps|logs|stop|drain|undrain")
+
+
+main()

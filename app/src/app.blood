@@ -1,0 +1,416 @@
+/// The app's state and what the owner's clicks do to it. Nothing here starts a process: a click
+/// that needs `berth` leaves an `Order`, and `berthapp.main` carries it out.
+namespace berthapp
+
+/// How much of a job's output is kept and drawn.
+pub const LOG_LINES: u64 = 300
+pub const LOG_LINE_CHARS: u64 = 300
+/// Bytes of one unfinished line that are kept. The rest of the line is dropped.
+pub const LOG_LINE_BYTES: u64 = 4096
+priv const NOTICE_MS: u64 = 8000
+priv const COPIED_MS: u64 = 1000
+
+@derive(Copy, Eq)
+pub enum Verb { Stop, Drain, Undrain }
+
+@derive(Eq)
+pub enum Msg {
+    /// A job, running or over.
+    Pick { id: str }
+    PickMachine { name: str }
+    PickQueue { id: str }
+    /// One step back: the question, the whole output, the choice.
+    Close
+    AskStop { id: str }
+    CancelStop
+    ConfirmStop
+    Drain { machine: str }
+    Undrain { machine: str }
+    Forget { machine: str }
+    Retry
+    FlipLog
+    /// The output over the whole window, and back.
+    WideLog
+    CloseNotice
+    Copy { text: str }
+    /// The pointer is on something that a click copies.
+    OverCopy { on: bool }
+    Show { look: Look }
+    Zoomed { zoom: Zoom }
+    /// The pointer over the lanes, in points from the corner of all of them.
+    Hover { x: f32, y: f32 }
+    HoverEnd
+    FlipLight
+    /// Something on the map, whose view is `w` by `h`.
+    OnMap { what: MapMsg, w: f32, h: f32 }
+}
+
+/// The verb as `berth` takes it.
+pub fn verb_word(v: Verb) -> str {
+    match v { .Stop => "stop", .Drain => "drain", .Undrain => "undrain" }
+}
+
+/// Something for the main loop to do with `berth`.
+@derive(Eq)
+pub enum Order {
+    Act { verb: Verb, target: str }
+    Log { id: str, follow: bool }
+    Procs { id: str }
+    /// Nobody looks at the output and the processes any more.
+    Quiet
+    Copy { text: str }
+    RetryNow
+    /// Write down how the owner likes the window.
+    Keep
+}
+
+@derive(Eq)
+pub struct Doing {
+    pub verb: Verb
+    pub target: str
+}
+
+pub struct Notice {
+    pub good: bool
+    pub text: str
+    pub until_ns: u64
+}
+
+@derive(Copy, Eq)
+pub enum LogPhase { Opening, Live, Closed, Failed }
+
+/// The tail of a job's output, already cleaned for drawing.
+pub struct Log {
+    pub lines: Vec<str> = []
+    pub partial: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub cut: bool = false
+    pub phase: LogPhase = .Opening
+    /// When it was asked for.
+    pub since_ns: u64 = 0
+    /// The panel shows the end of the output rather than a list to scroll.
+    pub follow: bool = true
+}
+
+/// What the lower part of the window is about, when it isn't a job.
+@derive(Eq)
+pub enum Spot {
+    Nothing
+    Machine { name: str }
+    Waiting { id: str }
+    /// A rented machine with GPUs.
+    Gpu { id: str }
+}
+
+/// A project keeps the color it got when it was first seen.
+@derive(std.Json, Eq)
+pub struct Paint { pub project: str, pub hue: u64 }
+
+priv const PAINTS_MAX: u64 = 60
+
+@derive(Copy, Eq)
+pub enum LightMode { System, Light, Dark }
+
+pub struct App {
+    pub lang: Lang = .En
+    pub feed: Feed = Feed {}
+    pub now_ns: u64 = 0
+    pub wall_ms: i64 = 0
+    pub path: str = ""
+    pub light: bool = false
+    /// How the system looks now, and what the owner wants instead.
+    pub system_light: bool = false
+    pub light_mode: LightMode = .System
+    /// Seconds between the time here and UTC.
+    pub zone_s: i64 = 0
+    pub paints: Vec<Paint> = []
+    pub zoom: Zoom = .Half
+    pub hover: Option<Aim> = .None
+    /// The chosen job, as it was last seen.
+    pub job: Option<Job> = .None
+    /// The chosen job, if it was over by then.
+    pub past: Option<Past> = .None
+    pub spot: Spot = .Nothing
+    pub log: Log = Log {}
+    pub wide_log: bool = false
+    pub over_copy: bool = false
+    /// Until then the window says that the command is copied.
+    pub copied_until_ns: u64 = 0
+    pub procs: Procs = Procs {}
+    /// The job that the owner is asked about.
+    pub asking: str = ""
+    pub doing: Option<Doing> = .None
+    pub notice: Option<Notice> = .None
+    pub map: MapState = MapState {}
+    /// Nobody can see the window now.
+    pub unseen: bool = false
+    pub orders: Vec<Order> = []
+}
+
+pub fn App.say(mut a: App, good: bool, move text: str) {
+    a.notice = .Some(Notice { good, text: move text, until_ns: a.now_ns + NOTICE_MS * NS_PER_MS })
+}
+
+pub fn find_job(s: Snapshot, id: str) -> Option<Job> {
+    for j in s.jobs { if j.id == id { return .Some(j.clone()) } }
+    .None
+}
+
+pub fn find_past(s: Snapshot, id: str) -> Option<Past> {
+    for p in s.history { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// A machine's name for the eye: the owner's label, or else its own name.
+pub fn shown_name(name: str, label: str, max: u64) -> str {
+    let l = clean(label, 24)
+    if l.is_empty() { clean(name, max) } else { l }
+}
+
+/// The same for a name that a job, a queue or a click carries.
+pub fn App.called(a: App, name: str, max: u64) -> str {
+    if a.feed.snap is .Some(s) { for m in s.machines { if m.name == name { return shown_name(name, m.label, max) } } }
+    for g in a.feed.gone { if g.name == name { return shown_name(name, g.label, max) } }
+    clean(name, max)
+}
+
+pub fn App.drop_choice(mut a: App) {
+    if a.job is .Some(_) || a.past is .Some(_) { a.orders.push(.Quiet) }
+    a.job = .None
+    a.past = .None
+    a.spot = .Nothing
+    a.log = Log {}
+    a.wide_log = false
+    a.procs = Procs {}
+}
+
+/// The id of the chosen job, or nothing.
+pub fn App.chosen(a: App) -> str { if a.job is .Some(j) { j.id.clone() } else if a.past is .Some(p) { p.id.clone() } else { "" } }
+
+pub fn App.pick(mut a: App, id: str) {
+    if a.chosen() == id { return }
+    let live = if a.feed.snap is .Some(s) { find_job(s, id) } else { Option<Job>.None }
+    let over = if live is .None && a.feed.snap is .Some(s) { find_past(s, id) } else { Option<Past>.None }
+    if live is .None && over is .None { return }
+    a.drop_choice()
+    let runs = live is .Some(_)
+    a.job = move live
+    a.past = move over
+    a.open_output(id, runs)
+}
+
+/// Asks for the output of `id`, and for its processes while it runs.
+pub fn App.open_output(mut a: App, id: str, runs: bool) {
+    if !is_plain_name(id) { a.log.phase = .Failed; a.procs.phase = .Absent; return }
+    a.orders.push(.Log { id: id.clone(), follow: runs })
+    if runs { a.procs.phase = .Opening; a.orders.push(.Procs(id.clone())) }
+}
+
+pub fn App.is_running(a: App, id: str) -> bool { if a.feed.snap is .Some(s) { find_job(s, id) is .Some(_) } else { false } }
+
+priv const PAINTS_BYTES: u64 = 65_536
+
+pub fn write_paints(paints: Vec<Paint>) -> str { std.json.encode(paints) }
+
+/// Reads what `write_paints` wrote; anything else is no colors yet.
+pub fn read_paints(text: str) -> Vec<Paint> {
+    let out: Vec<Paint> = []
+    if text.is_empty() || text.len() > PAINTS_BYTES { return out }
+    let all = try { std.json.decode<Vec<Paint>>(text)? } catch { std.json.Bad { .. } => return out }
+    for p in all { if out.len() < PAINTS_MAX && p.hue < HUES && !p.project.is_empty() && p.project == project_name(p.project) { out.push(p.clone()) } }
+    out
+}
+
+/// The color of a project, `NO_HUE` for a job without one.
+pub fn App.hue_of(a: App, project: str) -> u64 {
+    let p = project_name(project)
+    if p.is_empty() { return NO_HUE }
+    for x in a.paints { if x.project == p { return x.hue } }
+    NO_HUE
+}
+
+/// Gives a color to every project of the last snapshot that has none: the one that is seen least.
+priv fn App.paint(mut a: App) {
+    let names: Vec<str> = []
+    if a.feed.snap is .Some(s) {
+        for j in s.jobs { note_name(mut names, j.project) }
+        for p in s.history { note_name(mut names, p.project) }
+    }
+    let used: Vec<u64> = []
+    for _i in 0..HUES { used.push(0) }
+    for n in names { let h = a.hue_of(n); if h < HUES { used[h] += 1 } }
+    for n in names {
+        if a.hue_of(n) != NO_HUE { continue }
+        let best: u64 = 0
+        for h in 0..HUES { if used[h] < used[best] { best = h } }
+        used[best] += 1
+        // Too many: whoever isn't here now gives way, from the oldest on.
+        let i: u64 = 0
+        while a.paints.len() >= PAINTS_MAX && i < a.paints.len() {
+            if names.contains(a.paints[i].project) { i += 1 } else { let _ = try a.paints.remove(i) }
+        }
+        if a.paints.len() >= PAINTS_MAX { return }
+        a.paints.push(Paint { project: n.clone(), hue: best })
+        if !a.orders.contains(.Keep) { a.orders.push(.Keep) }
+    }
+}
+
+priv fn note_name(mut names: Vec<str>, project: str) {
+    let p = project_name(project)
+    if !p.is_empty() && !names.contains(p) && names.len() < PAINTS_MAX { names.push(p) }
+}
+
+priv fn App.act(mut a: App, verb: Verb, target: str) {
+    if a.doing is .Some(_) { return }
+    if !is_plain_name(target) {
+        a.say(false, a.lang.odd_name())
+        return
+    }
+    a.doing = .Some(Doing { verb, target: target.clone() })
+    a.orders.push(.Act { verb, target: target.clone() })
+}
+
+pub fn App.on(mut a: App, move msg: Msg) {
+    match move msg {
+        .Pick(id) => a.pick(id)
+        .PickMachine(name) => { a.drop_choice(); a.spot = .Machine(name.clone()) }
+        .PickQueue(id) => { a.drop_choice(); a.spot = .Waiting(id.clone()) }
+        .Close => if !a.asking.is_empty() { a.asking = "" } else if a.wide_log { a.wide_log = false } else { a.drop_choice() }
+        .AskStop(id) => if a.doing is .None { a.asking = id.clone() }
+        .CancelStop => a.asking = ""
+        .ConfirmStop => {
+            let id = a.asking.clone()
+            a.asking = ""
+            if !id.is_empty() { a.act(.Stop, id) }
+        }
+        .Drain(machine) => a.act(.Drain, machine)
+        .Undrain(machine) => a.act(.Undrain, machine)
+        .Forget(machine) => a.feed.forget(machine)
+        .Retry => a.orders.push(.RetryNow)
+        .FlipLog => a.log.follow = !a.log.follow
+        .WideLog => { a.wide_log = !a.wide_log; a.log.follow = !a.wide_log || a.job is .Some(_) }
+        .Copy(text) => { a.orders.push(.Copy(text.clone())); a.copied_until_ns = a.now_ns + COPIED_MS * NS_PER_MS }
+        .OverCopy(on) => a.over_copy = on
+        .Zoomed(zoom) => { a.zoom = zoom; a.hover = .None; a.orders.push(.Keep) }
+        .Hover { x, y } => a.hover = .Some(Aim { x, y })
+        .HoverEnd => a.hover = .None
+        .FlipLight => {
+            let light = !a.light
+            a.light_mode = if light == a.system_light { .System } else if light { .Light } else { .Dark }
+            a.light = light
+            a.orders.push(.Keep)
+        }
+        .CloseNotice => a.notice = .None
+        .Show(look) => {
+            if a.map.look == look { return }
+            a.map.look = look
+            a.map.grab = .None
+            a.hover = .None
+            a.orders.push(.Keep)
+        }
+        // Without a window there is only the newest map to aim at.
+        .OnMap { what, w, h } => if a.feed.snap is .Some(s) { a.on_map(what, w, h, map_screen(a, s)) }
+    }
+}
+
+/// The same for a window that shows `shown`: a click means what was under the pointer there.
+pub fn App.on_shown(mut a: App, move msg: Msg, shown: Screen) {
+    match msg {
+        .OnMap { what, w, h } => if shown.map is .Some(m) { a.on_map(what, w, h, m) }
+        _ => a.on(move msg)
+    }
+}
+
+/// Brings the map, the panel and the question in line with a snapshot that has just come in.
+pub fn App.follow(mut a: App) {
+    a.paint()
+    a.settle()
+    let id = if a.job is .Some(j) { j.id.clone() } else { "" }
+    if !id.is_empty() {
+        let live = if a.feed.snap is .Some(s) { find_job(s, id) } else { Option<Job>.None }
+        if live is .Some(_) { a.job = move live } else { a.procs = Procs {} }
+    }
+    if !a.asking.is_empty() {
+        let there = if a.feed.snap is .Some(s) { find_job(s, a.asking) is .Some(_) } else { false }
+        if !there {
+            a.asking = ""
+            a.say(true, a.lang.already_over())
+        }
+    }
+}
+
+/// Time passes: old notices go.
+pub fn App.tick(mut a: App, now_ns: u64, wall_ms: i64) {
+    a.now_ns = now_ns
+    a.wall_ms = wall_ms
+    a.light = match a.light_mode { .System => a.system_light, .Light => true, .Dark => false }
+    let over = if a.notice is .Some(n) { now_ns >= n.until_ns } else { false }
+    if over { a.notice = .None }
+    a.map.tick(now_ns)
+}
+
+@derive(std.Json)
+priv struct Reply {
+    ok: bool = false
+    error: str = ""
+}
+
+/// An action has ended with `out` on stdout. `why` says what went wrong when there's no answer.
+pub fn App.acted(mut a: App, out: [u8], why: str) {
+    let d = match std.mem.take(mut a.doing) { .Some(d) => move d, .None => return }
+    let l = a.lang
+    let reply = (try std.json.decode_bytes<Reply>(out)).ok()
+    let bad = match reply {
+        .Some(r) => if r.ok { "" } else if r.error.is_empty() { l.refused() } else if l.reads(r.error) { clean(r.error, 160) }
+            else { l.refused_why("berth ${verb_word(d.verb)} ${clean(d.target, 40)}") }
+        .None => if why.is_empty() { l.odd_answer() } else { why.clone() }
+    }
+    let name = if d.verb == Verb.Stop { clean(d.target, 40) } else { a.called(d.target, 40) }
+    if !bad.is_empty() {
+        a.say(false, "${l.act_failed(d.verb, name)}: $bad")
+        return
+    }
+    a.say(true, l.act_done(d.verb, name))
+}
+
+/// A new `berth logs` prints its tail again.
+pub fn Log.restart(mut l: Log, now_ns: u64) {
+    l.since_ns = now_ns
+    l.lines.clear()
+    l.partial.clear()
+    l.cut = false
+    l.phase = .Opening
+}
+
+/// Takes a piece of output. Keeps the last `LOG_LINES` lines and a bounded part of each.
+pub fn Log.feed(mut l: Log, bytes: [u8]) {
+    l.phase = .Live
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        l.keep(bytes[from..i])
+        l.end_line()
+        from = i + 1
+    }
+    l.keep(bytes[from..])
+}
+
+priv fn Log.keep(mut l: Log, bytes: [u8]) {
+    let room = LOG_LINE_BYTES - l.partial.len()
+    let n = if bytes.len() > room { room } else { bytes.len() }
+    if n > 0 { l.partial.push_bytes(bytes[0..n]) }
+}
+
+priv fn Log.end_line(mut l: Log) {
+    l.lines.push(clean_output(std.text.from_utf8_lossy(l.partial), LOG_LINE_CHARS))
+    l.partial.clear()
+    if l.lines.len() > LOG_LINES + LOG_LINES / 4 {
+        l.cut = true
+        l.lines.drop_front(l.lines.len() - LOG_LINES)
+    }
+}
+
+/// The output is over, whether or not its last line was finished.
+pub fn Log.close(mut l: Log, ok: bool) {
+    if l.partial.len() > 0 { l.end_line() }
+    l.phase = if ok || !l.lines.is_empty() { .Closed } else { .Failed }
+}

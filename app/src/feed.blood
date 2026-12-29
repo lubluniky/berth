@@ -1,0 +1,210 @@
+/// What the app knows about the fleet and how much that is worth right now: the last snapshot, its
+/// age, what went wrong with the CLI and when to try again. No clock and no process in here, so
+/// tests can drive every state.
+namespace berthapp
+
+pub const NS_PER_MS: u64 = 1_000_000
+/// The CLI promises its first line within 6 seconds, however many machines are silent.
+pub const FIRST_LINE_MS: u64 = 12_000
+/// The very first one may wait for the owner: macOS holds back a program it doesn't know until it
+/// is allowed. Starting it again and again would only ask again and again.
+pub const FIRST_EVER_MS: u64 = 120_000
+/// After so long without a single line the window says so.
+pub const SAY_SILENT_MS: u64 = 10_000
+/// A snapshot older than this many intervals is not shown as fresh.
+pub const STALE_AFTER: i64 = 3
+/// Garbled lines in a row after which the CLI is restarted.
+pub const GARBLED_LIMIT: u64 = 3
+priv const RETRY_MAX_MS: u64 = 30_000
+/// So many lost servers are remembered, and so many lost macs: names come from outside.
+pub const GONE_MAX: u64 = 30
+
+/// Why there is no fresh data.
+@derive(Eq)
+pub enum Trouble {
+    /// No file at the path.
+    Missing
+    /// It is there and can't be started.
+    Barred
+    /// The CLI ended by itself; `note` is the last thing it said.
+    Ended { code: str, note: str }
+    /// It runs and says nothing.
+    Silent
+    /// It prints something else than the contract.
+    Garbled
+    /// It speaks a newer contract.
+    Newer
+}
+
+/// A machine that was in an earlier snapshot and isn't in the last one.
+@derive(Eq)
+pub struct Gone {
+    pub name: str
+    pub label: str
+    pub since_ms: i64
+    pub is_server: bool
+}
+
+pub struct Feed {
+    pub snap: Option<Snapshot> = .None
+    /// Monotonic time the last snapshot came in.
+    pub got_ns: u64 = 0
+    /// Monotonic time the CLI was started, 0 while it isn't running.
+    pub started_ns: u64 = 0
+    /// Monotonic time of the last line, good or bad.
+    pub heard_ns: u64 = 0
+    /// Monotonic time of the first start since which not a line has come, over all restarts. Only
+    /// before the first snapshot.
+    pub asked_ns: u64 = 0
+    pub garbled: u64 = 0
+    pub fails: u64 = 0
+    pub trouble: Option<Trouble> = .None
+    /// Monotonic time of the next start, while `started_ns` is 0.
+    pub retry_ns: u64 = 0
+    pub gone: Vec<Gone> = []
+    /// Which core worked when, for the last hour.
+    pub tracks: Tracks = Tracks {}
+}
+
+/// The pause before start number `fails + 1`: 1, 2, 4, 8, 16 and then 30 seconds.
+pub fn retry_pause_ms(fails: u64) -> u64 {
+    if fails == 0 { return 0 }
+    if fails > 5 { return RETRY_MAX_MS }
+    let p: u64 = 500
+    for _i in 0..fails { p *= 2 }
+    p
+}
+
+/// The CLI is running and may take a while to print its first line.
+pub fn Feed.started(mut f: Feed, now_ns: u64) {
+    f.started_ns = now_ns
+    f.heard_ns = 0
+    f.garbled = 0
+    if f.asked_ns == 0 && f.snap is .None { f.asked_ns = now_ns }
+}
+
+/// The CLI is gone, or was stopped for `why`. The next start comes later each time.
+pub fn Feed.failed(mut f: Feed, now_ns: u64, move why: Trouble) {
+    f.started_ns = 0
+    f.fails += 1
+    f.retry_ns = now_ns + retry_pause_ms(f.fails) * NS_PER_MS
+    if why != Trouble.Silent { f.asked_ns = 0 }
+    f.trouble = .Some(move why)
+}
+
+/// The app stopped the CLI itself, to start it with another interval.
+pub fn Feed.restart(mut f: Feed, now_ns: u64) {
+    f.started_ns = 0
+    f.retry_ns = now_ns
+}
+
+/// Whether it's time to start the CLI.
+pub fn Feed.is_due(f: Feed, now_ns: u64) -> bool { f.started_ns == 0 && now_ns >= f.retry_ns }
+
+/// Takes one line. Answers a trouble that calls for a restart.
+pub fn Feed.line(mut f: Feed, bytes: [u8], now_ns: u64) -> Option<Trouble> {
+    f.heard_ns = now_ns
+    f.asked_ns = 0
+    let got: Result<Snapshot, BadLine> = try parse_line(bytes)
+    match move got {
+        .Ok(snap) => {
+            f.accept(move snap, now_ns)
+            .None
+        }
+        .Err(bad) => {
+            if bad == BadLine.Newer { return .Some(.Newer) }
+            f.garbled += 1
+            if f.garbled >= GARBLED_LIMIT { .Some(.Garbled) } else { .None }
+        }
+    }
+}
+
+/// Whether the numbers of a machine say how busy it is, or was. A CLI that has just started keeps
+/// only the size of a machine that doesn't answer: its load reads 0, which means "not known".
+pub fn knows_load(m: Machine) -> bool { m.state != "offline" || m.cpu_used > 0.0 || m.cpu_reserved > 0.0 }
+
+/// Puts back what an earlier snapshot knew about the lost machines of `snap`: the CLI forgets it
+/// when it is started again, and the app starts it again for every action.
+priv fn recall(mut snap: Snapshot, old: Snapshot) {
+    for i in 0..snap.machines.len() {
+        if knows_load(snap.machines[i]) { continue }
+        for was in old.machines {
+            if was.name != snap.machines[i].name || was.kind != snap.machines[i].kind || (was.state == "offline" && !knows_load(was)) { continue }
+            let code = snap.machines[i].error_code.clone()
+            let seen = snap.machines[i].last_seen_ms
+            let label = snap.machines[i].label.clone()
+            snap.machines[i] = was.clone()
+            snap.machines[i].label = label
+            snap.machines[i].state = "offline"
+            snap.machines[i].error_code = code
+            if seen > was.last_seen_ms { snap.machines[i].last_seen_ms = seen }
+            for j in old.jobs {
+                if j.machine == was.name && find_job(snap, j.id) is .None && find_past(snap, j.id) is .None { snap.jobs.push(j.clone()) }
+            }
+        }
+    }
+}
+
+pub fn Feed.accept(mut f: Feed, move snap: Snapshot, now_ns: u64) {
+    if f.snap is .Some(old) { recall(mut snap, old) }
+    if f.snap is .Some(old) {
+        for m in old.machines {
+            // The list of the watched ones is this mac's own: only the owner takes one off it.
+            if m.kind == "watched" { continue }
+            let is_server = m.kind != "launcher"
+            if has_machine(snap, m.name) || count_gone(f.gone, is_server) >= GONE_MAX { continue }
+            f.gone.push(Gone { name: m.name.clone(), label: m.label.clone(), since_ms: old.time_ms, is_server })
+        }
+    }
+    let i: u64 = 0
+    while i < f.gone.len() {
+        if has_machine(snap, f.gone[i].name) { let _ = try f.gone.remove(i) } else { i += 1 }
+    }
+    f.tracks.accept(mut snap)
+    f.snap = .Some(move snap)
+    f.asked_ns = 0
+    f.got_ns = now_ns
+    f.garbled = 0
+    f.fails = 0
+    f.trouble = .None
+}
+
+priv fn count_gone(gone: Vec<Gone>, servers: bool) -> u64 {
+    let n: u64 = 0
+    for g in gone { if g.is_server == servers { n += 1 } }
+    n
+}
+
+/// The owner has seen that the machine is gone.
+pub fn Feed.forget(mut f: Feed, name: str) {
+    f.gone.retain { g => g.name != name }
+}
+
+pub fn has_machine(s: Snapshot, name: str) -> bool {
+    for m in s.machines { if m.name == name { return true } }
+    false
+}
+
+/// How old the numbers are. The wall clock notices a sleeping Mac and a CLI that repeats an old
+/// snapshot; the monotonic one notices a wall clock that was set back.
+pub fn Feed.age_ms(f: Feed, now_ns: u64, wall_ms: i64) -> i64 {
+    let time_ms = if f.snap is .Some(s) { s.time_ms } else { return 0 }
+    let by_wall = wall_ms - time_ms
+    let by_mono = if now_ns > f.got_ns { ((now_ns - f.got_ns) / NS_PER_MS).to_i64() } else { 0i64 }
+    if by_wall > by_mono { by_wall } else { by_mono }
+}
+
+pub fn Feed.is_stale(f: Feed, now_ns: u64, wall_ms: i64) -> bool {
+    if f.snap is .Some(s) { f.age_ms(now_ns, wall_ms) > s.interval_ms * STALE_AFTER } else { true }
+}
+
+/// How long the owner has been waiting for the first line of all.
+pub fn Feed.waited_ms(f: Feed, now_ns: u64) -> u64 { if f.asked_ns == 0 || now_ns < f.asked_ns { 0 } else { (now_ns - f.asked_ns) / NS_PER_MS } }
+
+/// Whether the running CLI has been silent for too long to wait any more.
+pub fn Feed.is_silent(f: Feed, now_ns: u64, interval_ms: u64) -> bool {
+    if f.started_ns == 0 { return false }
+    let since = if f.heard_ns > f.started_ns { f.heard_ns } else { f.started_ns }
+    let limit = if f.heard_ns > 0 { interval_ms * 3 + FIRST_LINE_MS / 2 } else if f.snap is .None { FIRST_EVER_MS } else { FIRST_LINE_MS }
+    now_ns > since && (now_ns - since) / NS_PER_MS > limit
+}

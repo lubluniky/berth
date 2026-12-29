@@ -1,0 +1,29 @@
+Package {
+    name: "berthapp"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "berthapp.main"
+    src: "src"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    // No .Net: the compiler refuses code here that opens a socket. .Fs is for one file, the last hour
+    // of loads in the app's own cache folder; only `src/cache.blood` touches it.
+    caps: [.Process, .Env, .Clock, .Stdio, .Fs]
+    // AppKit: which language the system speaks, is it dark, can anyone see the window, two fingers on the trackpad, the app's own settings, where its fonts lie. libc: a pipe for the output of `berth`.
+    ffi: Ffi {
+        symbols: [
+            "NSApplication", "NSString", "sharedApplication", "effectiveAppearance", "name",
+            "stringWithUTF8String:", "containsString:", "occlusionState",
+            "mainWindow", "contentView", "NSMagnificationGestureRecognizer", "new", "addGestureRecognizer:",
+            "magnification", "setMagnification:", "NSUserDefaults", "standardUserDefaults", "alloc",
+            "initWithSuiteName:", "stringForKey:", "setObject:forKey:", "synchronize", "length", "UTF8String",
+            "NSBundle", "mainBundle", "resourcePath", "bundleIdentifier",
+            "NSLocale", "preferredLanguages", "firstObject",
+        ]
+        macos: Link { frameworks: ["AppKit"] }
+    }
+}

@@ -1,0 +1,30 @@
+namespace berthapp
+
+priv fn outcome(line: str) -> str {
+    try { let s = parse_line(line)?; "ok ${s.machines.len()}/${s.jobs.len()}/${s.queue.len()}/${s.history.len()}" }
+    catch { BadLine.Broken => "broken", BadLine.Newer => "newer" }
+}
+
+test "a snapshot with unknown fields and Go's null lists is read" {
+    assert outcome("{\"schema\":1,\"time_ms\":5,\"new\":{\"a\":[1]},\"machines\":[{\"name\":\"bear\",\"cpu_total\":32,\"cpu_used\":7.4,\"zz\":1}],\"boxes\":null}") == "ok 1/0/0/0"
+}
+
+test "a crash is read, and an agent that knows nothing of crashes says nothing" {
+    let s = parse_line("{\"schema\":1,\"time_ms\":5,\"history\":[{\"id\":\"a\",\"result\":\"failed\",\"crash\":\"node: SIGTRAP\"},{\"id\":\"b\",\"result\":\"failed\"}]}")?
+    assert s.history[0].crash == "node: SIGTRAP" && s.history[1].crash.is_empty()
+}
+
+test "a torn, empty or foreign line is refused" {
+    assert outcome("") == "broken"
+    assert outcome("{\"schema\":1,\"time_ms\":5,\"machi") == "broken"
+    assert outcome("panic: runtime error") == "broken"
+    assert outcome("{\"schema\":1,\"time_ms\":\"5\"}") == "broken"
+}
+
+test "a newer schema is refused before its fields are read" {
+    assert outcome("{\"schema\":2,\"time_ms\":\"changed\"}") == "newer"
+}
+
+test "a silly interval is clamped" {
+    assert parse_line("{\"schema\":1,\"time_ms\":5,\"interval_ms\":0}")?.interval_ms == 500
+}

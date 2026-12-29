@@ -1,0 +1,449 @@
+namespace berthapp
+
+const NOW: i64 = 1_790_000_000_000
+
+fn server(name: str, state: str) -> Machine {
+    Machine {
+        name: name.clone(), state: state.clone(), class: "primary", last_seen_ms: NOW
+        cpu_total: 32.0, cpu_limit: 30.0, cpu_reserved: 12.0, cpu_used: 7.4, cpus_tasks: "1-31"
+        mem_total_mb: 256_000.0, mem_limit_mb: 204_800.0, mem_reserved_mb: 51_200.0, mem_used_mb: 30_720.0
+        disk_total_gb: 930.0, disk_limit_gb: 400.0, disk_reserved_gb: 80.0, disk_used_gb: 210.0
+    }
+}
+
+fn mac(name: str, here: bool) -> Machine { Machine { name: name.clone(), kind: "launcher", state: "online", is_self: here, last_seen_ms: NOW, cpu_total: 10.0, cpu_used: 1.0, mem_total_mb: 16_384.0, mem_used_mb: 8192.0 } }
+
+fn job(id: str) -> Job {
+    Job {
+        id: id.clone(), machine: "bear", agent: "atlas-tests", client: "desk", project: "atlas", command: "pnpm test", cpus: "1-4"
+        cpu: 4.0, mem_mb: 8192.0, disk_gb: 20.0, cpu_used: 3.1, mem_used_mb: 2100.0, created_ms: NOW - 185_000, started_ms: NOW - 185_000
+    }
+}
+
+fn over(id: str, result: str, ago_ms: i64, took_ms: i64) -> Past {
+    Past { id: id.clone(), machine: "bear", agent: "atlas-tests", client: "desk", project: "atlas", command: "go test", result: result.clone(), cpus: "5-6", cpu: 2.0, mem_mb: 4096.0, started_ms: NOW - ago_ms - took_ms, finished_ms: NOW - ago_ms, duration_ms: took_ms }
+}
+
+fn app_of(move s: Snapshot) -> App {
+    let a = App { lang: .Ru, now_ns: 10 * SEC, wall_ms: NOW }
+    a.feed.started(9 * SEC)
+    a.feed.accept(move s, 10 * SEC)
+    a.follow()
+    a.orders = []
+    a
+}
+
+/// An app that got `machines` and `jobs` just now.
+fn app_with(move machines: Vec<Machine>, move jobs: Vec<Job>) -> App { app_of(Snapshot { time_ms: NOW, machines: move machines, jobs: move jobs }) }
+
+/// The next snapshot, two seconds later.
+fn App.next(mut a: App, move s: Snapshot) {
+    a.feed.accept(move s, 12 * SEC)
+    a.tick(12 * SEC, NOW + 2000)
+    a.follow()
+}
+
+fn last_of(a: App) -> Snapshot { if a.feed.snap is .Some(s) { s.clone() } else { Snapshot {} } }
+
+/// One machine of every kind: a server, a spare one, one that is only watched and a mac.
+fn every_kind() -> Vec<Machine> {
+    let spare = server("otter", "online")
+    spare.class = "guest"
+    spare.cpu_total = 18.0
+    spare.cpu_limit = 8.0
+    spare.cpu_reserved = 4.0
+    spare.cpu_used = 3.0
+    let seen = Machine { name: "barn", kind: "watched", state: "online", last_seen_ms: NOW, cpu_total: 12.0, cpu_used: 2.0, mem_total_mb: 49_152.0, mem_used_mb: 20_480.0, disk_total_gb: 400.0, disk_used_gb: 100.0 }
+    let laptop = Machine { name: "laptop-with-a-long-name", label: "Laptop", kind: "launcher", state: "online", last_seen_ms: NOW, cpu_total: 8.0, cpu_used: 1.6, mem_total_mb: 16_384.0, mem_used_mb: 8192.0, disk_total_gb: 460.0, disk_used_gb: 300.0 }
+    [server("bear", "online"), move spare, move seen, move laptop]
+}
+
+priv fn words(f: Figure) -> str {
+    let out = f.label.clone()
+    for b in f.bits { out.push(" ${b.text}") }
+    if f.sub.is_empty() { out } else { "$out | ${f.sub}" }
+}
+
+priv fn alarm_of(s: Screen) -> str { if s.trouble is .Some(t) { "${t.title}: ${t.text}" } else { "" } }
+
+test "the numbers take in every machine, and what jobs can get is told apart" {
+    let s = screen(app_with(every_kind(), [job("bear-1")]))
+    assert s.trouble is .None && !s.stale && s.figures.len() == 6
+    assert words(s.figures[0]) == "Загружено ядер 14,0 из 70"
+    assert words(s.figures[1]) == "Занято памяти 88 из 564 ГБ | диск 820 из 2720 ГБ"
+    // Bookings, not load: 30 - 12 on the server, 8 - 4 on the spare one, nothing on the others.
+    assert words(s.figures[2]) == "Свободно для задач 18 ядер 150 ГБ | обещано 50 ГБ, на запасных ещё 4 ядра, 150 ГБ"
+    assert words(s.figures[3]) == "Идут задачи 1 | взяли 4 ядра, грузят 3,1"
+    assert words(s.figures[4]) == "В очереди 0" && words(s.figures[5]) == "За последний час 0"
+}
+
+test "what is promised and what is really free are two numbers" {
+    let m = server("bear", "online")
+    m.free = .Some(Room { cpu: 21.0, mem_mb: 194_560.0 }) // shared cores, and memory that nobody uses
+    let s = screen(app_with([m], []))
+    assert words(s.figures[2]) == "Свободно для задач 21 ядро 190 ГБ | обещано задачам 50 ГБ"
+}
+
+test "the queue and the last hour are counted" {
+    let a = app_of(Snapshot {
+        time_ms: NOW, machines: [server("bear", "online")]
+        queue: [Waiting { request_id: "q", agent: "docs-check", cpu: 24.0, since_ms: NOW - 26_000, machines: .None }]
+        history: [over("bear-a", "ok", 60_000, 15_000), over("bear-b", "failed", 90_000, 1000), over("bear-c", "ok", 95_000, 40_000), over("bear-d", "ok", 3_700_000, 900_000)]
+    })
+    let s = screen(a)
+    assert words(s.figures[4]) == "В очереди 1 | docs-check: нужно 24 ядра"
+    assert words(s.figures[5]) == "За последний час 3 | 1 с ошибкой, обычно 15 с"
+}
+
+test "a machine that doesn't answer leaves the sums, and only a mac may do so in peace" {
+    let ms = every_kind()
+    ms[3].state = "offline"
+    let s = screen(app_with(ms.clone(), []))
+    assert s.trouble is .None && words(s.figures[0]) == "Загружено ядер 12,4 из 62 | отвечают 3 из 4 машин"
+    ms[0].state = "offline"
+    let t = screen(app_with(ms.clone(), [job("bear-1")]))
+    assert alarm_of(t) == "Есть проблема: bear не отвечает" && words(t.figures[3]) == "Идут задачи 0 | и ещё 1 без связи"
+    assert words(t.figures[2]) == "Свободно для задач 0 ядер 0 ГБ | на запасных ещё 4 ядра, 150 ГБ"
+    ms[0].state = "draining"
+    ms[1].state = "pressured"
+    let u = screen(app_with(move ms, []))
+    assert alarm_of(u) == "Есть проблема: otter перегружена" && words(u.figures[2]) == "Свободно для задач 0 ядер 0 ГБ | ни один сервер не берёт задачи"
+}
+
+test "macs alone are a fleet without a place for jobs" {
+    let s = screen(app_with([mac("desk", true)], []))
+    assert s.trouble is .None && words(s.figures[2]) == "Свободно для задач 0 ядер 0 ГБ | серверов для задач пока нет"
+}
+
+test "old numbers are never shown as fresh" {
+    let a = app_with([server("bear", "online")], [job("bear-1")])
+    a.on(.Pick("bear-1"))
+    assert screen(a).low.can_stop
+    a.tick(24 * SEC, NOW + 14_000)
+    let s = screen(a)
+    assert s.stale && alarm_of(s).starts_with("Данные устарели: Последний ответ был 14 с назад")
+    assert s.figures[0].label == "Было загружено ядер" && !s.low.can_stop
+}
+
+test "no CLI: a plain message with the path and the countdown" {
+    let a = App { lang: .Ru, path: "/Users/me/.local/bin/berth", now_ns: 10 * SEC, wall_ms: NOW }
+    assert screen(a).title == "Жду первый ответ…"
+    a.feed.failed(10 * SEC, .Missing)
+    a.feed.failed(10 * SEC, .Missing)
+    let s = screen(a)
+    assert !s.has_data && s.title == "Нет данных" && alarm_of(s) == "Не нашёл программу berth: Искал здесь: /Users/me/.local/bin/berth. Повторю через 3 с"
+}
+
+test "one quick restart with fresh numbers raises no alarm" {
+    let a = app_with([server("bear", "online")], [])
+    a.feed.failed(11 * SEC, .Ended { code: "Код 1", note: "" })
+    a.tick(11 * SEC, NOW + 1000)
+    assert screen(a).trouble is .None
+    a.tick(20 * SEC, NOW + 10_000)
+    assert screen(a).trouble is .Some(_)
+}
+
+test "a machine that is missing from the answer stays on the screen as missing" {
+    let a = app_with([server("bear", "online"), server("fox", "online")], [])
+    a.feed.accept(Snapshot { time_ms: NOW + 120_000, machines: [server("bear", "online")] }, 130 * SEC)
+    a.tick(130 * SEC, NOW + 120_000)
+    let s = screen(a)
+    assert alarm_of(s) == "Есть проблема: fox пропала из списка"
+    assert if s.trace is .Some(t) { t.strips[0].name == "fox" && t.strips[0].trouble == "пропала" } else { false }
+    a.on(.PickMachine("fox"))
+    assert screen(a).low.offer == Offer.Forget
+    a.on(.Forget("fox"))
+    assert screen(a).trouble is .None
+}
+
+test "people read the label, berth gets the name" {
+    let bear = server("bear", "online")
+    bear.label = "Мишка\u{202e}\n"
+    let a = app_with([move bear, mac("desk", true)], [job("bear-1")])
+    a.on(.PickMachine("bear"))
+    let p = screen(a).low
+    assert p.title == "Мишка" && p.id == "bear" && p.jobs[0].name == "1" && p.jobs[0].who == "atlas-tests с desk"
+    a.on(.Drain(p.id.clone()))
+    assert a.orders == [Order.Act { verb: .Drain, target: "bear" }]
+    a.acted("{\"ok\":false,\"error\":\"no\"}", "")
+    // The command in the hint is one that works.
+    assert if a.notice is .Some(n) { n.text == "Не удалось убрать Мишка из работы: berth отказал. Почему, скажет команда berth drain bear" } else { false }
+}
+
+test "stopping asks first and sends exactly one order" {
+    let a = app_with([server("bear", "online")], [job("bear-1")])
+    a.on(.AskStop("bear-1"))
+    assert a.orders.is_empty() && screen(a).ask is .Some(_)
+    a.on(.CancelStop)
+    a.on(.ConfirmStop)
+    assert a.orders.is_empty()
+    a.on(.AskStop("bear-1"))
+    a.on(.ConfirmStop)
+    a.on(.ConfirmStop)
+    a.on(.Drain("bear"))
+    assert a.orders == [Order.Act { verb: .Stop, target: "bear-1" }]
+    a.acted("{\"ok\":true}", "")
+    assert if a.notice is .Some(n) { n.good && n.text == "Задача bear-1 остановлена" } else { false }
+}
+
+test "a refused action says why, an unanswered one too" {
+    let a = app_with([server("bear", "online")], [])
+    a.on(.Drain("bear"))
+    a.acted("{\"ok\":false,\"error\":\"нет связи\"}", "")
+    assert if a.notice is .Some(n) { !n.good && n.text == "Не удалось убрать bear из работы: нет связи" } else { false }
+    a.on(.Undrain("bear"))
+    a.acted("", "нет ответа за 20 секунд")
+    assert if a.notice is .Some(n) { n.text == "Не удалось вернуть bear в работу: нет ответа за 20 секунд" } else { false }
+}
+
+test "the question goes away with its job" {
+    let a = app_with([server("bear", "online")], [job("bear-1")])
+    a.on(.AskStop("bear-1"))
+    a.next(Snapshot { time_ms: NOW + 2000 })
+    assert a.asking.is_empty() && a.orders.is_empty()
+}
+
+test "an id that looks like an option is never sent" {
+    let a = app_with([server("--all", "online")], [job("--force")])
+    a.on(.Pick("--force"))
+    let p = screen(a).low
+    assert a.orders.is_empty() && !p.can_stop && p.terminal.is_empty()
+    a.on(.AskStop("--force"))
+    a.on(.ConfirmStop)
+    a.on(.PickMachine("--all"))
+    assert screen(a).low.offer == Offer.Nothing
+    a.on(.Drain("--all"))
+    for o in a.orders { assert o == Order.Quiet }
+}
+
+test "choosing a job asks for its output and processes, leaving it stops both" {
+    let a = app_of(Snapshot { time_ms: NOW, machines: [server("bear", "online")], jobs: [job("bear-1")], history: [over("bear-2", "ok", 60_000, 15_000)] })
+    a.on(.Pick("bear-1"))
+    assert std.mem.take(mut a.orders) == [Order.Log { id: "bear-1", follow: true }, Order.Procs("bear-1")]
+    // A second click changes nothing.
+    a.on(.Pick("bear-1"))
+    assert a.orders.is_empty()
+    // One that is over has no processes.
+    a.on(.Pick("bear-2"))
+    assert std.mem.take(mut a.orders) == [Order.Quiet, Order.Log { id: "bear-2", follow: false }]
+    a.on(.Close)
+    assert a.orders == [Order.Quiet] && screen(a).low.about == About.Nothing
+}
+
+test "a chosen job survives its end and tells the result" {
+    let a = app_with([server("bear", "online")], [job("bear-1")])
+    a.on(.Pick("bear-1"))
+    a.log.feed("line one\nline")
+    a.log.feed(" two\n")
+    a.log.close(true)
+    let done = over("bear-1", "oom", 0, 200_000)
+    done.exit_code = 137
+    a.next(Snapshot { time_ms: NOW + 2000, history: [move done] })
+    let p = screen(a).low
+    assert p.about == About.Past && p.state == "не хватило памяти, код 137" && p.bad && !p.can_stop && p.procs.is_empty()
+    assert p.log == ["line one", "line two"] && p.procs_note.contains("Ядро Linux убило её: она упёрлась в 4,0 ГБ")
+}
+
+test "a program that crashed inside is not called a failed test" {
+    let a = app_with([server("bear", "online")], [])
+    let done = over("bear-1", "failed", 0, 200_000)
+    done.exit_code = 1
+    done.crash = "node: SIGTRAP"
+    let plain = over("bear-2", "failed", 0, 200_000)
+    plain.exit_code = 1
+    assert ended(.Ru, done) == "падение" && ended(.Ru, plain) == "код 1"
+    a.next(Snapshot { time_ms: NOW + 2000, history: [move done, move plain] })
+    a.on(.Pick("bear-1"))
+    let p = screen(a).low
+    assert p.state == "упала программа внутри, код 1" && p.bad && p.procs_note.contains("(node: SIGTRAP): может быть, дело не в тесте")
+    a.on(.Pick("bear-2"))
+    let q = screen(a).low
+    assert q.state == "ошибка, код 1" && !q.procs_note.contains("упала")
+}
+
+priv fn fact_of(p: Low, label: str) -> str { for f in p.facts { if f.label == label { return "${f.text} ${f.rest}" } }; "" }
+
+test "everything about a job that runs" {
+    let j = job("bear-7f3k2m")
+    j.expires_ms = NOW + 117_000
+    let a = app_with([server("bear", "online"), mac("desk", true)], [move j])
+    a.on(.Pick("bear-7f3k2m"))
+    let p = screen(a).low
+    assert p.title == "7f3k2m" && p.state == "идёт 3 мин 05 с" && p.terminal == "berth logs bear-7f3k2m --follow"
+    assert fact_of(p, "Ядра") == "1–4 на bear" && fact_of(p, "Загрузка") == "3,10 из 4 ядер" && fact_of(p, "Память") == "2,1 ГБ из 8,0 ГБ"
+    assert fact_of(p, "Кто") == "atlas-tests с desk" && fact_of(p, "Бронь до") == "14:15:17 ещё 1 мин 57 с"
+    assert p.procs_note == "Жду список процессов…"
+    let _ = a.procs.line("{\"procs\":[{\"pid\":1,\"core\":3,\"cpu_pct\":200,\"rss_mb\":31,\"seconds\":7,\"command\":\"/bin/x \\u001b[31my\"}]}")
+    let q = screen(a).low
+    assert q.procs.len() == 1 && q.procs[0].cpu == "200 %" && q.procs[0].bar == 1000 && q.procs[0].core == "3" && !q.procs[0].command.contains("\u{1b}")
+    let _ = a.procs.line("{}")
+    assert screen(a).low.procs_note.contains("новый агент")
+}
+
+test "a silent machine shows what it was doing" {
+    let a = app_with([server("bear", "online"), server("fox", "online")], [job("bear-1")])
+    let m = server("bear", "offline")
+    m.error_code = "denied"
+    // What a CLI that has just started knows: the size and nothing else.
+    m.cpu_used = 0.0
+    m.cpu_reserved = 0.0
+    a.feed.accept(Snapshot { time_ms: NOW + 300_000, machines: [move m, server("fox", "online")] }, 11 * SEC)
+    a.tick(11 * SEC, NOW + 300_000)
+    a.on(.PickMachine("bear"))
+    let s = screen(a)
+    assert alarm_of(s).contains("bear не пускает этот мак") && s.low.bad && s.low.offer == Offer.Nothing
+    assert s.low.command == "Сервер не пускает этот мак. Последний ответ 5 мин назад. Тогда шло: pnpm test"
+    assert s.low.jobs[0].time == "нет связи" && s.low.jobs[0].bad
+}
+
+test "kept output is bounded in lines and in one endless line" {
+    let l = Log {}
+    for i in 0..2000u64 { l.feed("row $i\n") }
+    assert l.lines.len() <= LOG_LINES + LOG_LINES / 4 && l.cut
+    assert l.lines[l.lines.len() - 1] == "row 1999"
+    for _i in 0..5000u64 { l.feed("xxxxxxxxxx") }
+    assert l.partial.len() == LOG_LINE_BYTES
+    l.feed("\nnext\n")
+    assert l.lines[l.lines.len() - 1] == "next"
+}
+
+test "the screen is equal while nothing has come in" {
+    let a = app_with([server("bear", "online")], [job("bear-1")])
+    let before = screen(a)
+    a.tick(11 * SEC, NOW + 1000)
+    assert screen(a) == before
+    a.map.look = .Map
+    let there = screen(a)
+    // The map says nothing about time, so a snapshot with the same loads doesn't touch it.
+    a.next(Snapshot { time_ms: NOW + 2000, machines: [server("bear", "online")], jobs: [job("bear-1")] })
+    assert screen(a).map == there.map
+}
+
+test "the copied command says so for a second" {
+    let a = app_with([server("bear", "online")], [job("bear-1")])
+    a.on(.Pick("bear-1"))
+    a.orders = []
+    assert screen(a).low.terminal_note == "Терминал"
+    a.on(.OverCopy(true))
+    assert screen(a).low.terminal_note == "Нажмите, чтобы скопировать"
+    a.on(.Copy(screen(a).low.terminal))
+    assert a.orders == [Order.Copy("berth logs bear-1 --follow")] && screen(a).low.terminal_note == "Скопировано"
+    a.on(.OverCopy(false))
+    a.tick(a.now_ns + 2 * SEC, NOW + 2000)
+    assert screen(a).low.terminal_note == "Терминал"
+}
+
+test "a project keeps its color, and a new one takes the rarest" {
+    let (one, two) = (job("bear-1"), job("bear-2"))
+    two.project = "site"
+    let a = app_with([server("bear", "online")], [move one, move two])
+    let (x, y) = (a.hue_of("atlas"), a.hue_of("site"))
+    assert x != y && x < HUES && y < HUES && a.hue_of("-") == NO_HUE && a.hue_of("unheard") == NO_HUE
+    let third = job("bear-3")
+    third.project = "shop"
+    a.next(Snapshot { time_ms: NOW + 2000, machines: [server("bear", "online")], jobs: [move third] })
+    assert a.hue_of("atlas") == x && a.hue_of("shop") != NO_HUE && a.orders.contains(.Keep)
+    let kept = read_paints(write_paints(a.paints))
+    assert kept == a.paints
+    for bad in ["", "{", "[{\"project\":\"a\",\"hue\":99}]", "[{\"project\":\"\",\"hue\":1}]"] { assert read_paints(bad).is_empty() }
+}
+
+test "the owner's light stays until it is what the system has" {
+    let a = app_with([server("bear", "online")], [])
+    a.on(.FlipLight)
+    a.tick(11 * SEC, NOW)
+    assert a.light && a.light_mode == LightMode.Light
+    a.on(.FlipLight)
+    assert !a.light && a.light_mode == LightMode.System
+}
+
+test "amounts and what a line of output is" {
+    assert Lang.Ru.amount(282.0) == "282 МБ" && Lang.Ru.amount(8192.0) == "8,0 ГБ" && Lang.Ru.amount(96_256.0) == "94 ГБ" && Lang.Ru.amount(0.0 / 0.0) == "0 МБ"
+    assert line_kind("berth: 4 cores") == LineKind.Own && line_kind("--- FAIL: TestX") == LineKind.Bad && line_kind("ok  	x") == LineKind.Plain
+}
+
+test "a job that prints nothing doesn't look like an output that is late" {
+    let a = app_with([server("bear", "online")], [job("bear-1")])
+    a.on(.Pick("bear-1"))
+    a.log.restart(a.now_ns)
+    assert screen(a).low.log_note == "Открываю лог…"
+    a.tick(a.now_ns + 5 * SEC, NOW + 5000)
+    assert screen(a).low.log_note == "Пока ничего не напечатала."
+}
+
+test "a job started on its own server is from that server, wherever that is told" {
+    let (j, q, p) = (job("bear-1"), Waiting { request_id: "q", agent: "shop-api", client: "root", cpu: 1.0, since_ms: NOW - 5000, machines: .Some(["bear"]) }, over("bear-2", "ok", 5000, 1000))
+    j.agent = "shop-api"
+    j.client = "root"
+    p.client = "root"
+    p.agent = ""
+    let bear = server("bear", "online")
+    let a = app_of(Snapshot { time_ms: NOW, machines: [mac("desk", true), bear], jobs: [move j], queue: [q.clone()], history: [move p] })
+    let l = screen(a).low
+    assert l.jobs[0].who == "shop-api с самого bear" && l.queue[0].who == "shop-api с самого bear" && l.past[0].who == "с самого bear"
+    a.asking = "bear-1"
+    assert if screen(a).ask is .Some(x) { std.text.contains(x.text, "shop-api с самого bear") } else { false }
+    a.asking = ""
+    a.on(.Pick("bear-1"))
+    assert fact_of(screen(a).low, "Кто") == "shop-api с самого bear"
+    // Several machines will do, so nobody knows which it was.
+    q.machines = .None
+    assert who(a, q.agent, q.client, awaited(q)) == "shop-api с самого сервера"
+    // On the map no mac called root appears, and no wire is made up.
+    let m = map_screen(a, last_of(a))
+    assert [c.name.clone() for c in m.chips] == ["desk", "bear", "Boat", "Runpod"]
+    for c in m.cords { assert c.kind == WireKind.Idle || c.tag.is_empty() }
+    assert m.chips[1].cores[1].job == "bear-1"
+}
+
+test "a berth that says nothing is called by its path, with the seconds, until it answers" {
+    let a = App { lang: .Ru, path: "/Users/me/.local/bin/berth" }
+    a.feed.started(SEC)
+    a.tick(10 * SEC, NOW)
+    assert screen(a).title == "Жду первый ответ…" && screen(a).path.is_empty()
+    a.tick(11 * SEC, NOW)
+    let s = screen(a)
+    assert s.title == "berth не отвечает уже 10 с" && s.path == "/Users/me/.local/bin/berth" && std.text.contains(s.note, "macOS") && s.trouble is .None
+    a.tick(75 * SEC, NOW)
+    assert screen(a).title == "berth не отвечает уже 1 мин 14 с"
+    let _ = a.feed.line(std.bytes.of_str("{\"schema\":1,\"time_ms\":$NOW,\"machines\":[]}"), 76 * SEC)
+    a.tick(76 * SEC, NOW)
+    assert screen(a).has_data && screen(a).title.is_empty() && screen(a).path.is_empty()
+    // It has answered once: from now on old numbers are old numbers.
+    a.feed.failed(80 * SEC, .Silent)
+    a.feed.started(81 * SEC)
+    a.tick(99 * SEC, NOW + 23_000)
+    assert screen(a).has_data && screen(a).stale
+}
+
+test "a berth that dies at once is called by its path and its last words" {
+    let a = App { lang: .Ru, path: "/Users/me/.local/bin/berth", now_ns: 10 * SEC }
+    a.feed.started(9 * SEC)
+    a.feed.failed(10 * SEC, .Ended { code: "Код 1", note: "berth: no config" })
+    let s = screen(a)
+    assert s.title == "Нет данных" && s.path == "/Users/me/.local/bin/berth" && s.note == "Программа berth закрылась. Код 1: berth: no config"
+    a.feed.failed(10 * SEC, .Barred)
+    assert alarm_of(screen(a)).starts_with("Не смог запустить berth: Файл есть, но не запускается: /Users/me/")
+}
+
+test "a mac that fell silent stays with the time of its last words" {
+    let laptop = mac("laptop", false)
+    laptop.state = "offline"
+    laptop.error_code = "silent"
+    laptop.last_seen_ms = NOW - 1_200_000
+    let a = app_with([server("bear", "online"), mac("desk", true), laptop.clone()], [])
+    let s = screen(a)
+    let at = clock(NOW - 1_200_000, a.zone_s, false)
+    assert alarm_of(s) == "Есть проблема: laptop молчит с $at"
+    let seen = false
+    if s.trace is .Some(t) { for x in t.strips { if x.name == "laptop" { seen = x.trouble == "молчит с $at" && x.role == "мак" } } }
+    assert seen
+    // One that sleeps is no trouble, and stays all the same.
+    laptop.error_code = "asleep"
+    let b = app_with([server("bear", "online"), mac("desk", true), laptop.clone()], [])
+    let q = screen(b)
+    assert q.trouble is .None
+    let rests = false
+    if q.trace is .Some(t) { for x in t.strips { if x.name == "laptop" { rests = x.trouble.is_empty() && x.role == "не в сети" } } }
+    assert rests
+}

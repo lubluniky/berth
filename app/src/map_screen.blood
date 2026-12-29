@@ -1,0 +1,430 @@
+/// The map as it is now: machines with their cores and memory, and a wire for every job.
+namespace berthapp
+
+/// The square of a core.
+@derive(Eq)
+pub struct CoreCell {
+    /// The job that has it, or nothing.
+    pub job: str
+    pub hue: u64
+    /// Hundredths of it that work.
+    pub fill: u64
+    /// Berth doesn't give it to jobs.
+    pub kept: bool
+    pub picked: bool
+}
+
+/// `n` cells of memory in a row that look the same.
+@derive(Eq)
+pub struct Gigs {
+    pub n: u64
+    pub job: str
+    pub hue: u64
+    /// Really used, or only given to the job.
+    pub used: bool
+}
+
+@derive(Eq)
+pub struct Chip {
+    pub key: str
+    /// The name that `berth` knows; nothing for what isn't a machine of its list.
+    pub id: str
+    pub rect: ui.Rect
+    pub shape: Shape
+    pub small: bool
+    pub dashed: bool
+    pub name: str
+    pub role: str
+    /// The same for the app itself; of no use for what isn't a machine of the list.
+    pub kind: Role = .Server
+    pub trouble: str
+    pub load: str
+    pub cores: Vec<CoreCell>
+    pub gigs: Vec<Gigs>
+    /// Free cells after them.
+    pub free: u64
+    pub mem: str
+    pub disk: str
+    pub disk_fill: u64
+    /// The words over a server.
+    pub over_left: str
+    pub over_right: str
+    pub picked: bool
+    /// What a rented machine is, instead of cores and memory.
+    pub card: Option<Card> = .None
+}
+
+@derive(Eq)
+pub struct Cord {
+    pub path: Vec<ui.canvas.Pt>
+    pub kind: WireKind
+    pub hue: u64
+    pub picked: bool
+    pub tag: str
+    pub more: str
+    /// The middle of the tag.
+    pub at: ui.canvas.Pt
+    pub target: Target
+}
+
+@derive(Eq)
+pub struct MapScreen {
+    pub lang: Lang
+    pub chips: Vec<Chip>
+    pub cords: Vec<Cord>
+    pub bounds: ui.Rect
+    pub cam: Option<Cam>
+    /// The owner has moved something.
+    pub touched: bool
+    /// The pointer is down on it.
+    pub held: bool
+    /// The scale is changing right now.
+    pub zooming: bool
+}
+
+/// Macs that `berth` doesn't list and that have a node of their own.
+priv const STRANGERS_MAX: u64 = 4
+/// The load of a core on the map is the mean of so many steps.
+priv const CALM_STEPS: i64 = 5
+
+priv fn gigs_of(mb: f64) -> u64 { if mb > 0.0 && mb < 1.0e9 { (mb / 1024.0 + 0.5).to_u64() } else { 0 } }
+
+priv fn chip_of(m: Machine, a: App, s: Snapshot) -> Chip {
+    let l = a.lang
+    let n = if m.cpu_total > 0.0 && m.cpu_total < 4096.0 { (m.cpu_total + 0.5).to_u64() } else { 0u64 }
+    let drawn = if n > CORES_DRAWN { CORES_DRAWN } else { n }
+    let total = gigs_of(m.mem_total_mb)
+    let old = !knows_load(m)
+    let given = read_cpus(m.cpus_tasks)
+    let picked = a.chosen()
+    let now = step_of(s.time_ms)
+    let server = is_server(m)
+    // Core by core, as far as the machine tells.
+    let levels: Vec<u8> = []
+    if a.feed.tracks.find(m.name) is .Some(ix) {
+        for c in 0..drawn { levels.push(a.feed.tracks.all[ix].level(c, now - CALM_STEPS, now + 1)) }
+    }
+    let cells: Vec<CoreCell> = []
+    for c in 0..drawn {
+        // Without the word of a new agent the first core of a server is the system's.
+        let kept = server && (if given.is_empty() { false } else { !given.contains(c) })
+        cells.push(CoreCell { job: "", hue: NO_HUE, fill: 0, kept, picked: false })
+    }
+    let jobs_load = 0.0f64
+    let gigs: Vec<Gigs> = []
+    let job_mem = 0.0f64
+    for j in s.jobs {
+        if j.machine != m.name { continue }
+        let hue = a.hue_of(j.project)
+        let mean = if j.cpu > 0.0 { share(j.cpu_used, j.cpu) / 10 } else { 0u64 }
+        jobs_load += j.cpu_used
+        job_mem += j.mem_used_mb
+        for c in read_cpus(j.cpus) {
+            if c >= drawn { continue }
+            let level = if c < levels.len() { levels[c] } else { UNKNOWN }
+            cells[c] = CoreCell { job: j.id.clone(), hue, fill: if level == UNKNOWN { mean } else { level.to_u64() * 10 }, kept: false, picked: j.id == picked }
+        }
+        let (g, u) = (gigs_of(j.mem_mb), gigs_of(j.mem_used_mb))
+        let used = if u < 1 { 1 } else if u > g { g } else { u }
+        if g == 0 { continue }
+        gigs.push(Gigs { n: used, job: j.id.clone(), hue, used: true })
+        if g > used { gigs.push(Gigs { n: g - used, job: j.id.clone(), hue, used: false }) }
+    }
+    // What the machine does for itself: on its own cores if they are known, else from the first on.
+    let rest = left(m.cpu_used, jobs_load)
+    for c in 0..drawn {
+        if !cells[c].job.is_empty() { continue }
+        let level = if c < levels.len() { levels[c] } else { UNKNOWN }
+        if level != UNKNOWN { cells[c].fill = level.to_u64() * 10; continue }
+        if old || cells[c].kept { continue }
+        let part = if rest > 1.0 { 1.0f64 } else { rest }
+        cells[c].fill = (part * 100.0).to_u64()
+        rest -= part
+    }
+    let own = gigs_of(left(m.mem_used_mb, job_mem))
+    if own > 0 && !old { gigs.push(Gigs { n: own, job: "", hue: NO_HUE, used: true }) }
+    let taken: u64 = 0
+    for g in gigs { taken += g.n }
+    let shape = shape_of(n, total)
+    let bad = ailment(l, m, s, a.zone_s)
+    let primary = server && !is_spare(m)
+    let from_here = ""
+    for x in s.machines { if x.is_self { from_here = name_of(x, 16) } }
+    Chip {
+        key: machine_key(m.name), id: m.name.clone(), rect: ui.Rect.new(0.0, 0.0, shape.w, shape.h), shape, small: false, dashed: false
+        name: name_of(m, 24), role: l.role(role_of(m)), kind: role_of(m), trouble: bad
+        load: "${if old { "?" } else { l.tenth(m.cpu_used) }} ${l.out_of(l.num(m.cpu_total))}"
+        cores: move cells, gigs: move gigs, free: if total > taken { total - taken } else { 0 }
+        mem: "${if old { "?" } else { l.tenth(m.mem_used_mb / 1024.0) }} ${l.of_gb(whole_gb(m.mem_total_mb))}"
+        disk: "${if old { "?" } else { l.num(m.disk_used_gb) }} ${l.out_of(l.disk(m.disk_total_gb))}", disk_fill: if old { 0 } else { share(m.disk_used_gb, m.disk_total_gb) }
+        over_left: if primary && m.latency_ms > 0.0 && m.state != "offline" { l.ping_from((m.latency_ms + 0.5).to_u64(), from_here) } else { "" }
+        over_right: if primary { l.map_booked(m.cpu_reserved, m.cpu_limit) } else { "" }
+        picked: a.spot == Spot.Machine(m.name.clone())
+    }
+}
+
+priv fn small_chip(key: str, name: str, role: str, w: f32, dashed: bool) -> Chip {
+    Chip {
+        key: key.clone(), id: "", rect: ui.Rect.new(0.0, 0.0, w, SMALL_H), shape: shape_of(0, 0), small: true, dashed, name: name.clone(), role: role.clone(), trouble: ""
+        load: "", cores: [], gigs: [], free: 0, mem: "", disk: "", disk_fill: 0, over_left: "", over_right: "", picked: false
+    }
+}
+
+priv fn gpu_chip(g: Gpu, a: App, s: Snapshot) -> Chip {
+    let c = small_chip(gpu_key(g.id), gpu_name(a.lang, g, 24), "", GPU_W, false)
+    c.id = g.id.clone()
+    c.picked = a.spot == Spot.Gpu(g.id.clone())
+    let card = card_of(g, a, s.time_ms)
+    c.shape = gpu_shape(card.meter.fills.len(), card.meter.cells)
+    c.card = .Some(move card)
+    c
+}
+
+/// A wire before it has a way: from a mac to a server, or to the place where jobs wait.
+priv struct Link {
+    from: u64
+    to: u64
+    kind: WireKind
+    hue: u64
+    picked: bool
+    tag: str
+    more: str
+    target: Target
+}
+
+priv fn find_chip(chips: Vec<Chip>, key: str) -> Option<u64> {
+    for i in 0..chips.len() { if chips[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// The node of the mac that has started something.
+priv fn source_of(chips: Vec<Chip>, client: str) -> Option<u64> {
+    // It was started on the machine itself.
+    if client.is_empty() || client == SELF_CLIENT { return .None }
+    for key in [machine_key(client), client_key(client), REST_KEY.clone()] { if find_chip(chips, key) is .Some(i) { return .Some(i) } }
+    .None
+}
+
+/// Wires for the jobs and the queue of machine `to`. When there are too many for its side, the
+/// newest have one each and the others one for every mac.
+priv fn links_to(mut out: Vec<Link>, chips: Vec<Chip>, to: u64, first_server: bool, a: App, s: Snapshot) {
+    let name = chips[to].id.clone()
+    let lost = false
+    for m in s.machines { if m.name == name && m.state == "offline" { lost = true } }
+    let mine: Vec<u64> = []
+    for i in 0..s.jobs.len() { if s.jobs[i].machine == name && source_of(chips, s.jobs[i].client) is .Some(_) { mine.push(i) } }
+    let waits: Vec<u64> = []
+    for i in 0..s.queue.len() {
+        let there = false
+        if s.queue[i].machines is .Some(ms) { for m in ms { if find_chip(chips, machine_key(m)) is .Some(x) { there = x == to; if there { break }; if chips[x].id != name { break } } } }
+            else { there = first_server }
+        if there { waits.push(i) }
+    }
+    // Wires to a spare machine go around the servers, where there is less room.
+    let most = (if first_server || chips[to].over_right.len() > 0 { wires_max(chips[to].rect.h) } else { 3u64 }) - (if waits.is_empty() { 0u64 } else { 1u64 })
+    let alone = if mine.len() <= most { mine.len() } else if most > 3 { most - 2 } else { 1 }
+    let picked = a.chosen()
+    for k in 0..chips.len() {
+        // In the order of the macs, so wires cross less.
+        let (more, some): (u64, u64) = (0, 0)
+        for n in 0..mine.len() {
+            let j: view Job = s.jobs[mine[n]]
+            if source_of(chips, j.client) != .Some(k) { continue }
+            if n >= alone { more += 1; continue }
+            some += 1
+            out.push(Link {
+                from: k, to, kind: if lost { .Lost } else { .Work }, hue: a.hue_of(j.project), picked: j.id == picked
+                tag: short_id(j.id, j.machine), more: a.lang.cores(j.cpu), target: .Job(j.id.clone())
+            })
+        }
+        if more > 0 { out.push(Link { from: k, to, kind: if lost { .Lost } else { .Work }, hue: NO_HUE, picked: false, tag: a.lang.more_wires(more, some > 0), more: a.lang.job_word(more), target: .Machine(name.clone()) }) }
+    }
+    if waits.is_empty() { return }
+    let q: view Waiting = s.queue[waits[0]]
+    if source_of(chips, q.client) is .Some(from) {
+        let one = waits.len() == 1
+        out.push(Link {
+            from, to, kind: .Wait, hue: a.hue_of(q.project), picked: a.spot == Spot.Waiting(q.request_id.clone())
+            tag: a.lang.wire_waits(waits.len()), more: if one { a.lang.cores(q.cpu) } else { "${waits.len()} ${a.lang.job_word(waits.len())}" }, target: .Waiting(q.request_id.clone())
+        })
+    }
+}
+
+pub fn map_screen(a: App, s: Snapshot) -> MapScreen {
+    let l = a.lang
+    let chips: Vec<Chip> = []
+    let specs: Vec<Spec> = []
+    for g in [Group.Macs, Group.Servers, Group.Spares] {
+        for m in s.machines {
+            if group_of(m) != g || chips.len() >= MACHINES_MAX { continue }
+            let c = chip_of(m, a, s)
+            specs.push(Spec { key: c.key.clone(), kind: match g { .Macs => .Mac, .Servers => .Server, .Spares => .Spare }, w: c.rect.w, h: c.rect.h })
+            chips.push(move c)
+        }
+    }
+    // Whoever has started something and isn't in the list.
+    let (own, rest): (u64, u64) = (0, 0)
+    let strangers: Vec<str> = []
+    for j in s.jobs { note_stranger(mut strangers, s, j.client) }
+    for q in s.queue { note_stranger(mut strangers, s, q.client) }
+    for g in s.gpus { note_stranger(mut strangers, s, g.client) }
+    for x in strangers {
+        if own < STRANGERS_MAX || (strangers.len() == STRANGERS_MAX + 1) { own += 1 } else { rest += 1; continue }
+        specs.push(Spec { key: client_key(x), kind: .Mac, w: 238.0, h: SMALL_H })
+        chips.push(small_chip(client_key(x), clean(x, 24), l.reports_nothing(1), 238.0, false))
+    }
+    if rest > 0 {
+        specs.push(Spec { key: REST_KEY, kind: .Mac, w: 238.0, h: SMALL_H })
+        chips.push(small_chip(REST_KEY, l.more_macs(rest), l.reports_nothing(rest), 238.0, false))
+    }
+    let server_w: f32 = 343.0
+    let first: Option<u64> = .None
+    for i in 0..specs.len() { if specs[i].kind == NodeKind.Server { server_w = specs[i].w; if first is .None { first = .Some(i) } } }
+    let half_w = (server_w - 16.0) * 0.5
+    for (key, name, role) in [(BOAT_KEY, "Boat", l.boat_does()), (RUNPOD_KEY, "Runpod", l.runpod_does())] {
+        let taken = s.gpus.len()
+        // What is rented there stands instead of it, as far as there are nodes.
+        if key == RUNPOD_KEY && taken > 0 && taken <= GPUS_MAX { continue }
+        let more = if taken > GPUS_MAX { taken - GPUS_MAX } else { 0u64 }
+        let w = if taken > 0 && more == 0 && a.map.places.is_empty() { server_w } else { half_w }
+        specs.push(Spec { key: key.clone(), kind: .Cloud, w, h: SMALL_H })
+        chips.push(small_chip(key, name, if key == RUNPOD_KEY && more > 0 { l.more_rented(more) } else { role }, w, true))
+    }
+    let first_gpu = chips.len()
+    for g in s.gpus {
+        if chips.len() - first_gpu >= GPUS_MAX { break }
+        let c = gpu_chip(g, a, s)
+        specs.push(Spec { key: c.key.clone(), kind: .Gpu, w: GPU_W, h: c.shape.h })
+        chips.push(move c)
+    }
+    let at = arrange(specs, a.map.places)
+    let rects: Vec<ui.Rect> = []
+    let last: Option<u64> = .None
+    for i in 0..chips.len() {
+        chips[i].rect = ui.Rect.new(at[i].x, at[i].y, specs[i].w, specs[i].h)
+        let r = chips[i].rect
+        rects.push(if chips[i].over_right.is_empty() { r } else { ui.Rect.new(r.x, r.y - 24.0, r.w, r.h + 24.0) })
+        if specs[i].kind == NodeKind.Server { last = .Some(i) }
+    }
+    let links: Vec<Link> = []
+    for i in 0..chips.len() {
+        if specs[i].kind == NodeKind.Server || specs[i].kind == NodeKind.Spare { links_to(mut links, chips, i, first == .Some(i), a, s) }
+    }
+    for i in first_gpu..chips.len() {
+        let g: view Gpu = s.gpus[i - first_gpu]
+        if source_of(chips, g.client) is .Some(from) {
+            links.push(Link {
+                from, to: i, kind: if is_gpu_bad(g) { .Lost } else { .Work }, hue: GPU_HUE, picked: chips[i].picked
+                tag: l.gpu(), more: "", target: if g.id.is_empty() { .Nothing } else { .Gpu(g.id.clone()) }
+            })
+        }
+    }
+    let cords = cords_of(chips, specs, links)
+    if first is .Some(f) { side_cords(l, mut cords, chips, specs, links, f, last ?? f, s) }
+    for c in cords { for p in c.path { rects.push(ui.Rect.new(p.x, p.y, 0.0, 0.0)) } }
+    MapScreen { lang: l, chips: move chips, cords: move cords, bounds: bounds_of(rects), cam: a.map.cam, touched: !a.map.places.is_empty() || a.map.cam is .Some(_), held: a.map.grab is .Some(_), zooming: a.map.zooming }
+}
+
+priv fn note_stranger(mut out: Vec<str>, s: Snapshot, client: str) {
+    if !client.is_empty() && client != SELF_CLIENT && !has_machine(s, client) && !out.contains(client) { out.push(client.clone()) }
+}
+
+priv const LANES_X: f32 = 34.0
+priv const LANES_W: f32 = 60.0
+/// From the server to the middle of a name when the names stand in line: half of the longest one
+/// and the pin.
+priv const NAME_AT: f32 = 62.0
+
+/// Gives every link its way. Each turns at a line of its own between the macs and the servers:
+/// wires that go down the further left the lower they start, wires that go up the other way.
+priv fn cords_of(chips: Vec<Chip>, specs: Vec<Spec>, links: Vec<Link>) -> Vec<Cord> {
+    let out: Vec<Cord> = []
+    let n = links.len()
+    let top: f32 = 1.0e9
+    for i in 0..chips.len() { if specs[i].kind == NodeKind.Server { top = std.f32.min(top, chips[i].rect.y) } }
+    let starts: Vec<ui.canvas.Pt> = []
+    let stops: Vec<ui.canvas.Pt> = []
+    let (ups, downs): (u64, u64) = (0, 0)
+    for i in 0..n {
+        let l: view Link = links[i]
+        let (src, dst) = (chips[l.from].rect, chips[l.to].rect)
+        let (at_src, all_src, at_dst, all_dst): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for k in 0..n {
+            if links[k].from == l.from { all_src += 1; if k < i { at_src += 1 } }
+            if links[k].to == l.to { all_dst += 1; if k < i { at_dst += 1 } }
+        }
+        starts.push(ui.canvas.Pt.new(src.x + src.w, src.y + mac_pin(src.h, at_src, all_src)))
+        stops.push(ui.canvas.Pt.new(dst.x, dst.y + server_pin(dst.h, at_dst, all_dst)))
+        if l.kind != WireKind.Wait { if stops[i].y >= starts[i].y { downs += 1 } else { ups += 1 } }
+    }
+    let lanes = ups + downs
+    let step = std.f32.min(14.0, LANES_W / (if lanes > 0 { lanes } else { 1 }).to_f32())
+    let (up, down, far): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..n {
+        let l: view Link = links[i]
+        let (p, q) = (starts[i], stops[i])
+        let turn = p.x + 20.0
+        if l.kind != WireKind.Wait {
+            let lane = if q.y >= p.y { down += 1; lanes - down } else { up += 1; up - 1 }
+            turn = p.x + LANES_X + step * lane.to_f32()
+        }
+        let crowd = lanes > 4
+        let end = if l.kind == WireKind.Wait { ui.canvas.Pt.new(q.x - (if crowd { 15.0f32 } else { 26.0f32 }), q.y) } else { q }
+        // Among a few wires a name stands in the middle of its own, among many all stand in line.
+        let mid = if crowd { std.f32.max((turn + end.x) * 0.5, q.x - NAME_AT) } else { (turn + end.x) * 0.5 + (if l.kind == WireKind.Wait { 3.0f32 } else { 4.0f32 }) }
+        let at = ui.canvas.Pt.new(mid, end.y)
+        let path = bent(p, end, turn)
+        // A spare machine stands behind the servers.
+        if specs[l.to].kind == NodeKind.Spare && top < 1.0e8 && q.x > p.x + 400.0 {
+            let y = top - LANES_X - TAG_STEP * far.to_f32()
+            path = over_servers(p, end, turn, y, q.x - 34.0 - 8.0 * far.to_f32())
+            at = ui.canvas.Pt.new((turn + q.x) * 0.5, y)
+            far += 1
+        }
+        out.push(Cord { path: chamfered(path, 9.0), kind: l.kind, hue: l.hue, picked: l.picked, tag: l.tag.clone(), more: l.more.clone(), at, target: l.target.clone() })
+    }
+    out
+}
+
+/// Thin wires without a job: macs that have started nothing, spare machines, the clouds.
+priv fn side_cords(l: Lang, mut out: Vec<Cord>, chips: Vec<Chip>, specs: Vec<Spec>, links: Vec<Link>, first: u64, last: u64, s: Snapshot) {
+    let hub = chips[first].rect
+    let named = false
+    for i in 0..chips.len() {
+        let r = chips[i].rect
+        match specs[i].kind {
+            .Mac => {
+                let busy = false
+                for x in links { if x.from == i { busy = true; break } }
+                if busy || chips[i].small { continue }
+                let p = ui.canvas.Pt.new(r.x + r.w, r.y + 70.0)
+                let q = ui.canvas.Pt.new(hub.x, hub.y + hub.h - 26.0)
+                let turn = std.f32.max(hub.x - 60.0, p.x + 20.0)
+                // The wires to rented machines go down in the first lanes: the word stands beside them.
+                let word_x = if s.gpus.is_empty() { (p.x + turn) * 0.5 } else { std.f32.max((p.x + turn) * 0.5, turn - 34.0) }
+                out.push(plain(bent(p, q, turn), if chips[i].kind == Role.Mac { l.no_jobs() } else { chips[i].role }, ui.canvas.Pt.new(word_x, p.y)))
+            }
+            .Spare => {
+                // One that is only looked at has nothing to lend.
+                let lends = chips[i].kind != Role.Watched
+                let y = std.f32.min(90.0, hub.h * 0.5)
+                let p = ui.canvas.Pt.new(hub.x + hub.w, hub.y + y)
+                let q = ui.canvas.Pt.new(r.x, r.y + (if r.h > 180.0 { 100.0f32 } else { 60.0f32 }))
+                out.push(plain(bent(p, q, r.x - 25.0), if named || !lends { "" } else { l.lends() }, ui.canvas.Pt.new(p.x + 36.0, p.y)))
+                named = named || lends
+            }
+            .Cloud => {
+                let b = chips[last].rect
+                let x = r.x + r.w * 0.5
+                // Moved away it stands alone.
+                if x < b.x || x > b.x + b.w || r.y <= b.y + b.h { continue }
+                out.push(Cord { kind: .Wait, ..plain([ui.canvas.Pt.new(x, b.y + b.h), ui.canvas.Pt.new(x, r.y)], "", ui.canvas.Pt.new(x, r.y)) })
+            }
+            .Server | .Gpu => {}
+        }
+    }
+}
+
+priv fn plain(path: Vec<ui.canvas.Pt>, tag: str, at: ui.canvas.Pt) -> Cord {
+    Cord { path: chamfered(path, 9.0), kind: .Idle, hue: NO_HUE, picked: false, tag: tag.clone(), more: "", at, target: .Nothing }
+}

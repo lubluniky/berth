@@ -1,0 +1,94 @@
+namespace berthapp
+
+priv const C0: i64 = NOW / STEP_MS
+
+/// A quarter of an hour of a mac and of a server with cores.
+priv fn watched() -> Tracks {
+    let t = Tracks {}
+    for i in 0..450i64 {
+        let ms = (C0 - 449 + i) * STEP_MS
+        let s = Snapshot { time_ms: ms, machines: [mac("desk", true), Machine { name: "bear", state: "online", last_seen_ms: ms, cpu_used: 3.0 }], tracks: [Track { machine: "bear", from_ms: ms, step_ms: STEP_MS, cores: .Some(["k"]), total: .Some([10.0]) }] }
+        s.machines[0].last_seen_ms = ms
+        s.machines[0].cpu_used = (i % 7).to_f64()
+        t.accept(mut s)
+    }
+    t
+}
+
+priv fn revived(text: str, now_ms: i64) -> Tracks {
+    let t = Tracks {}
+    t.read_cache(text, now_ms)
+    t
+}
+
+test "what the app has seen comes back after a restart, the time between stays unknown" {
+    let t = watched()
+    let text = t.write_cache(NOW)
+    let later = NOW + 30_000
+    let u = revived(text, later)
+    // The cores of a server come from its agent.
+    assert u.all.len() == 1 && u.all[0].machine == "desk"
+    let desk: view Record = t.all[t.find("desk") ?? 9]
+    for s in C0 - 449..C0 + 1 { assert u.all[0].load(s, s + 1) == desk.load(s, s + 1) && u.all[0].load(s, s + 1) != NO_LOAD }
+    // Half a minute without the app is short enough to be joined, and still it isn't.
+    let s = Snapshot { time_ms: later + 4000, machines: [mac("desk", true)] }
+    s.machines[0].last_seen_ms = later + 4000
+    u.accept(mut s)
+    assert u.all[0].load(C0 + 1, step_of(later)) == NO_LOAD && u.all[0].load(step_of(later) + 2, step_of(later) + 3) == 10
+}
+
+test "only the last hour is kept, and nothing from the future is believed" {
+    let text = watched().write_cache(NOW)
+    // 50 minutes later a third of it is still of use.
+    let u = revived(text, NOW + 3_000_000)
+    assert u.all[0].first == step_of(NOW + 3_000_000) - 1799 && u.all[0].load(C0, C0 + 1) != NO_LOAD
+    assert revived(text, NOW + 3_700_000).all.is_empty()
+    // The clock was set back: what is later than now is dropped.
+    let back = revived(text, NOW - 600_000)
+    assert back.all[0].first + back.all[0].total.len().to_i64() - 1 == step_of(NOW - 600_000)
+    assert revived(text, NOW - 6_000_000).all.is_empty()
+    assert watched().write_cache(NOW + 9_000_000).is_empty() && Tracks {}.write_cache(NOW).is_empty()
+}
+
+test "a damaged or foreign file is no record" {
+    let text = watched().write_cache(NOW)
+    let bad: Vec<str> = ["", "{", "null", "[]", "\u{0}\u{1}", text[0..text.len() / 2].clone(), "{\"v\":1}", "{\"v\":9,\"step_ms\":2000,\"loads\":[]}", "{\"v\":1,\"step_ms\":1,\"loads\":[{\"machine\":\"a\",\"first\":$C0,\"total\":[1]}]}"]
+    for x in [("9223372036854775807", "1"), ("-9223372036854775808", "1"), ("$C0", "-1"), ("$C0", "999999999999"), ("$C0", "")] {
+        bad.push("{\"v\":1,\"step_ms\":2000,\"loads\":[{\"machine\":\"a\",\"first\":${x.0},\"total\":[${x.1}]},{\"machine\":\"\",\"first\":$C0,\"total\":[5]}]}")
+    }
+    for x in bad { assert revived(x, NOW).all.is_empty() }
+}
+
+test "a full house for an hour fits into the file" {
+    let t = Tracks {}
+    for m in 0..80u64 {
+        let total: Vec<i32> = []
+        for _i in 0..2000u64 { total.push(5120) }
+        t.all.push(Record { machine: "a-machine-with-quite-a-long-name-$m", first: C0 - 1999, cores: [], total: move total })
+    }
+    let text = t.write_cache(NOW)
+    assert text.len() < CACHE_BYTES && revived(text, NOW).all.len() == 80
+}
+
+test "the file is replaced whole, only for its owner, and anything odd in its place is no text" {
+    provide { std.sys.Host } {
+        // The test runner removes it.
+        let d = std.r#test.TempDir.with_prefix("berth-cache")?.keep()
+        let folder = "$d/local.test"
+        assert load_cache(folder).is_empty() && save_cache(folder, "one") && load_cache(folder) == "one"
+        assert save_cache(folder, "two") && load_cache(folder) == "two"
+        let (file, dir) = (std.sys.Fs.stat("$folder/load.json")?, std.sys.Fs.stat(folder)?)
+        assert file.mode & 0o777 == 0o600 && dir.mode & 0o777 == 0o700
+        assert std.sys.Fs.list(folder)?.len() == 1
+        // Where nothing can be written the app goes on without it.
+        assert !save_cache("$d/no/such", "x") && !save_cache("", "x") && !save_cache(folder, "") && load_cache(folder) == "two"
+        std.sys.Fs.create_dir_mode("$d/odd", 0o700)?
+        std.sys.Fs.create_dir_mode("$d/odd/load.json", 0o700)?
+        assert load_cache("$d/odd").is_empty()
+    }
+}
+
+test "the folder is the app's own" {
+    assert cache_folder("/Users/me", "org.example.berth") == "/Users/me/Library/Caches/org.example.berth"
+    for (home, app) in [("", "a"), ("me", "a"), ("/Users/me", ""), ("/Users/me", "../x"), ("/Users/me", ".."), ("/Users/me", "a/b")] { assert cache_folder(home, app).is_empty() }
+}

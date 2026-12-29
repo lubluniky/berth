@@ -1,0 +1,386 @@
+/// Draws the record: lanes, jobs on them, ticks where a core really works. All of it is marks on
+/// one node; `Trace.task_at` finds what is under the pointer.
+namespace berthapp
+
+/// Edges of thin bars stand on half points: whole pixels of a Retina screen.
+priv fn half(x: f32) -> f32 { std.f32.round(x * 2.0) * 0.5 }
+
+priv const LABEL: f32 = 9.5
+
+/// `w` by `h` is the room for all of it, the axis included.
+fn draw_trace(t: Trace, rec: Tracks, zone_s: i64, k: Ink, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let cw = w - GUT - GUT_RIGHT
+    let s = t.scale(cw)
+    let full = std.f32.max(t.height(), h - AXIS_H)
+    v.col("trace", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        axis(t, s, zone_s, k, w, mut v)
+        v.scroll("lanes", ui.Box { w: .Fixed(w), h: .Fixed(h - AXIS_H) }) { mut v =>
+            v.stack("field", ui.Box { w: .Fixed(w), h: .Fixed(full) }) { mut v =>
+                v.stack("marks", ui.Box { w: .Fixed(w), h: .Fixed(full) }) { mut v => lanes(t, rec, s, zone_s, k, full, mut v) }
+                if t.hover is .Some(a) { hint(t, rec, s, zone_s, a, k, w, h - AXIS_H, full, mut v) }
+            }
+            v.on_input { move e =>
+                match e.kind {
+                    .Move => .Send(.Hover { x: e.x, y: e.y })
+                    .Leave => .Send(.HoverEnd)
+                    .Down { button, .. } => if button == ui.Button.Left && press(t, e.x, e.y, cw) is .Some(m) { .Send(move m) } else { .Pass }
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}
+
+/// What a click at `x`, `y` of the lanes means.
+pub fn press(t: Trace, x: f32, y: f32, cw: f32) -> Option<Msg> {
+    if x < GUT - 24.0 {
+        return match t.under(y) {
+            .Lane { block, .. } => .Some(.PickMachine(t.blocks[block].id.clone()))
+            .Side(block) => .Some(.PickMachine(t.blocks[block].id.clone()))
+            .Strip(ix) => .Some(.PickMachine(t.strips[ix].id.clone()))
+            .Nothing => .None
+        }
+    }
+    if t.task_at(x - GUT, y, cw) is .Some(i) { return .Some(.Pick(t.tasks[i].id.clone())) }
+    .None
+}
+
+priv fn axis(t: Trace, s: Scale, zone_s: i64, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    v.stack("axis", ui.Box { w: .Fixed(w), h: .Fixed(AXIS_H) }) { mut v =>
+        let now_x = GUT + s.x(t.now)
+        for ms in times(t, s, zone_s) {
+            let x = std.f32.round(s.x(ms))
+            fill(mut v, GUT + x, AXIS_H - 5.0, 1.0, 5.0, k.line)
+            if (GUT + x - now_x).abs() > 44.0 { mark(mut v, clock(ms, zone_s, false), GUT + x, 14.0, 10.0, MONO, k.soft, .Center) }
+        }
+        let text = clock(t.now, zone_s, true)
+        let nw = wide(mut v, text, 10.0, MONO_MED) + 10.0
+        fill(mut v, half(now_x), 20.0, 1.0, 4.0, k.fg)
+        fill(mut v, now_x - nw * 0.5, 4.0, nw, 15.0, k.fg)
+        mark(mut v, text, now_x, 15.0, 10.0, MONO_MED, k.bg, .Center)
+        at(mut v, "zoom", 18.0, 0.0, GUT - 24.0, AXIS_H) { mut v =>
+            v.row("in", ui.Box { h: .Fixed(AXIS_H), gap: 12.0, align: .Center }) { mut v =>
+                for z in [Zoom.Ten, Zoom.Half, Zoom.Hour] {
+                    let on = z == t.zoom
+                    word_button(mut v, "${z.minutes()}", t.lang.zoom(z), 12.0, MONO, if on { k.fg } else { k.dim }, k.fg, .Zoomed(z))
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                }
+            }
+        }
+    }
+}
+
+/// Every round time on the axis, on this mac's clock.
+pub fn times(t: Trace, s: Scale, zone_s: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let step = grid_minutes(t.zoom) * MIN_MS
+    let local = s.t0 + zone_s * 1000
+    let ms = s.t0 + step - floor_rem(local, step)
+    while ms <= s.t1 {
+        out.push(ms)
+        ms += step
+    }
+    out
+}
+
+priv fn lanes(t: Trace, rec: Tracks, s: Scale, zone_s: i64, k: Ink, full: f32, mut v: ui.View<Msg>) {
+    for ms in times(t, s, zone_s) { fill(mut v, GUT + std.f32.round(s.x(ms)), 0.0, 1.0, full, k.line) }
+    let now_x = half(GUT + s.x(t.now))
+    let y: f32 = 0.0
+    for b in t.blocks {
+        block(t, b, rec, s, k, y, mut v)
+        y += b.height()
+    }
+    for i in 0..t.strips.len() {
+        strip(t, t.strips[i], rec, s, k, y, mut v)
+        y += STRIP_H
+    }
+    fill(mut v, now_x, 0.0, 1.0, full, k.fg)
+    // Children of the group come after its marks.
+    y = 0.0
+    for i in 0..t.blocks.len() {
+        leases(t, t.blocks[i], s, k, y, mut v)
+        y += t.blocks[i].height()
+    }
+}
+
+priv fn fact(mut v: ui.View<Msg>, f: Fact, x: f32, base: f32, k: Ink) {
+    if !f.label.is_empty() { mark(mut v, f.label, x, base, 10.5, MONO, k.soft, .Left) }
+    let from = x + 63.0
+    mark(mut v, f.text, from, base, 10.5, MONO, k.fg, .Left)
+    mark(mut v, f.rest, if f.text.is_empty() { from } else { from + wide(mut v, f.text, 10.5, MONO) + 6.3 }, base, 10.5, MONO, k.soft, .Left)
+}
+
+priv fn name_line(mut v: ui.View<Msg>, name: str, role: str, trouble: str, base: f32, size: f32, k: Ink) {
+    let word = if trouble.is_empty() { role } else { trouble }
+    let role_w = wide(mut v, word, 12.0, TEXT)
+    let short = shorten(mut v, name, GUT - 48.0 - role_w, size, TEXT_SEMI)
+    mark(mut v, short, 18.0, base, size, TEXT_SEMI, k.fg, .Left)
+    mark(mut v, word, 18.0 + wide(mut v, short, size, TEXT_SEMI) + 7.0, base, 12.0, TEXT, if trouble.is_empty() { k.soft } else { k.bad }, .Left)
+}
+
+/// Where a job starts and ends on the line, never outside it.
+priv fn extent(s: Scale, x: Task) -> (f32, f32) {
+    let a = std.f32.max(0.0, s.x(x.from))
+    (a, std.f32.max(a + 2.0, s.x(x.to)))
+}
+
+/// Whether the record says something about the cores of `x` while it ran.
+priv fn is_recorded(rec: Tracks, b: Block, x: Task) -> bool {
+    if rec.find(b.id) is .Some(ix) { rec.all[ix].knows(x.cpus, step_of(x.from), step_of(x.to) + 1) } else { false }
+}
+
+/// How strongly the color of a job covers its cores. One without a single tick stands for itself.
+priv fn shade_of(rec: Tracks, b: Block, x: Task) -> f32 { if x.live { 0.24 } else if is_recorded(rec, b, x) { 0.2 } else { 0.34 } }
+
+priv fn block(t: Trace, b: Block, rec: Tracks, s: Scale, k: Ink, y: f32, mut v: ui.View<Msg>) {
+    let n = b.lanes()
+    let high = n.to_f32() * LANE_H
+    // What was given to jobs.
+    for i in b.tasks {
+        let x: view Task = t.tasks[i]
+        if x.echo || x.to < s.t0 { continue }
+        let (a, e) = extent(s, x)
+        let c = mix(k.bg, k.hue(x.hue), shade_of(rec, b, x))
+        for r in b.runs_of(x) {
+            if r.lo >= n { continue }
+            fill(mut v, GUT + a, y + r.lo.to_f32() * LANE_H + 0.5, e - a, (r.hi - r.lo + 1).to_f32() * LANE_H - 1.0, c)
+        }
+    }
+    for i in 0..n + 1 {
+        let c = if i == 0 || i == n || i == b.cores { k.line } else { mix(k.bg, k.line, 0.55) }
+        fill(mut v, GUT, y + i.to_f32() * LANE_H - 0.5, s.w, 1.0, c)
+        if i < n { mark(mut v, if i < b.cores { "$i" } else if b.cores > 0 { "?" } else { "" }, GUT - 6.0, y + i.to_f32() * LANE_H + 9.5, 8.5, MONO, k.dim, .Right) }
+    }
+    // The lines go on under a job, in its shade.
+    for i in b.tasks {
+        let x: view Task = t.tasks[i]
+        if x.echo || x.to < s.t0 { continue }
+        let (a, e) = extent(s, x)
+        if e - a < 5.0 { continue }
+        let c = mix(mix(k.bg, k.line, 0.55), k.hue(x.hue), shade_of(rec, b, x))
+        for r in b.runs_of(x) {
+            for i in r.lo + 1..r.hi + 1 { if i < n { fill(mut v, GUT + a, y + i.to_f32() * LANE_H - 0.5, e - a, 1.0, c) } }
+        }
+    }
+    // The work itself.
+    let r_ix = rec.find(b.id)
+    if r_ix is .Some(ix) {
+        let r: view Record = rec.all[ix]
+        let (from, to) = (step_of(s.t0), step_of(t.now) + 1)
+        let bin = s.bin(2.0)
+        let own = mix(k.bg, k.own, 0.8)
+        for core in 0..b.cores {
+            let foot = y + (core + 1).to_f32() * LANE_H - 0.5
+            for p in pieces(r, core, t.owners(b, core), from, to, bin) {
+                // Step `n` is the time up to `n * STEP_MS`.
+                let (a, e) = (std.f32.max(half(s.x((p.from - 1) * STEP_MS)), 0.0), std.f32.min(half(s.x((p.to - 1) * STEP_MS)), s.x(t.now)))
+                if p.task != NOBODY {
+                    // A bin is wider than a moment: the ticks of a job stay inside of it.
+                    let (first, last) = extent(s, t.tasks[p.task])
+                    a = std.f32.max(a, first)
+                    e = std.f32.min(e, last)
+                }
+                let tall = std.f32.max(half(p.level.to_f32() * 0.1 * (LANE_H - 1.0)), 1.5)
+                fill(mut v, GUT + a, foot - tall, e - a, tall, if p.task == NOBODY { own } else { k.hue(t.tasks[p.task].hue) })
+            }
+        }
+        reboot(t.lang, b.boot_ms, r, s, y, high, k, mut v)
+    }
+    for i in b.tasks {
+        let x: view Task = t.tasks[i]
+        if !x.bad || x.to < s.t0 { continue }
+        let (_a, e) = extent(s, x)
+        for r in b.runs_of(x) { if r.lo < n { fill(mut v, GUT + e - 3.0, y + r.lo.to_f32() * LANE_H + 0.5, 3.0, (r.hi - r.lo + 1).to_f32() * LANE_H - 1.0, k.bad) } }
+    }
+    for i in b.tasks { label(t.tasks[i], b, s, k, y, mut v) }
+    for i in b.tasks {
+        let x: view Task = t.tasks[i]
+        if x.id != t.picked || x.echo || x.to < s.t0 { continue }
+        let (a, e) = extent(s, x)
+        for r in b.runs_of(x) {
+            if r.lo < n { outline(mut v, GUT + a - 1.75, y + r.lo.to_f32() * LANE_H - 1.25, e - a + 3.5, (r.hi - r.lo + 1).to_f32() * LANE_H + 2.5, 0.0, 1.5, k.fg) }
+        }
+    }
+    name_line(mut v, b.name, b.role, b.trouble, y + 18.0, 14.0, k)
+    for i in 0..b.facts.len() { fact(mut v, b.facts[i], 18.0, y + FACT_Y + FACT_STEP * i.to_f32(), k) }
+}
+
+/// The gap that a restart has left, up to the moment when the machine was there again.
+priv fn reboot(l: Lang, boot_ms: i64, r: Record, s: Scale, y: f32, high: f32, k: Ink, mut v: ui.View<Msg>) {
+    if boot_ms <= s.t0 || boot_ms > s.t1 { return }
+    let last = r.last_before(step_of(boot_ms)) ?? step_of(boot_ms)
+    let a = std.f32.max(s.x(last * STEP_MS), 0.0)
+    let e = std.f32.max(s.x(boot_ms), a + 2.0)
+    fill(mut v, GUT + a, y, e - a, high, mix(k.bg, k.soft, 0.4))
+    let word = l.reboot()
+    let w = wide(mut v, word, 11.0, TEXT) + 8.0
+    let on_right = e + w + 4.0 < s.x(s.t1)
+    let x = if on_right { e + 3.0 } else { a - w - 3.0 }
+    fill(mut v, GUT + x, y + high - 16.5, w, 15.0, k.bg)
+    mark(mut v, word, GUT + x + 4.0, y + high - 5.0, 11.0, TEXT, k.soft, .Left)
+}
+
+/// The name of a job on its cores, if there is room for it.
+priv fn label(x: Task, b: Block, s: Scale, k: Ink, y: f32, mut v: ui.View<Msg>) {
+    if x.echo || x.to < s.t0 { return }
+    let (a, e) = extent(s, x)
+    let w1 = wide(mut v, x.name, LABEL, MONO_MED) + 9.0
+    if e - a < w1 - 2.0 { return }
+    let r = b.runs_of(x)[0]
+    if r.lo >= b.lanes() { return }
+    let w2 = wide(mut v, x.end, LABEL, MONO) + 9.0
+    let two_rows = r.hi > r.lo && e - a >= w2 - 2.0
+    let top = y + r.lo.to_f32() * LANE_H
+    let c = k.hue(x.hue)
+    fill(mut v, GUT + a + 1.0, top + 1.0, std.f32.min(e - a - 2.0, if two_rows { std.f32.max(w1, w2) } else { w1 }), if two_rows { 26.0 } else { 12.5 }, mix(k.bg, c, 0.03))
+    mark(mut v, x.name, GUT + a + 5.0, top + 10.5, LABEL, MONO_MED, c, .Left)
+    if two_rows { mark(mut v, x.end, GUT + a + 5.0, top + 22.5, LABEL, MONO, if x.bad { k.bad } else { k.fg }, .Left) }
+}
+
+/// Right of now: how long the cores are kept.
+priv fn leases(t: Trace, b: Block, s: Scale, k: Ink, y: f32, mut v: ui.View<Msg>) {
+    let from = s.x(t.now) + 0.5
+    for i in b.tasks {
+        let x: view Task = t.tasks[i]
+        if !x.live || x.until <= t.now { continue }
+        let w = s.x(if x.until < s.t1 { x.until } else { s.t1 }) - from
+        if w < 1.0 { continue }
+        let c = mix(k.bg, k.hue(x.hue), 0.55)
+        for r in b.runs_of(x) {
+            if r.lo >= b.lanes() { continue }
+            let high = (r.hi - r.lo + 1).to_f32() * LANE_H - 1.0
+            at(mut v, "${x.id}/${r.lo}", GUT + from, y + r.lo.to_f32() * LANE_H + 0.5, w, high) { mut v =>
+                v.canvas_static("lease", ui.Size { w, h: high }) { mut c2 =>
+                    c2.set_clip(ui.Rect.new(0.0, 0.0, w, high))
+                    let st = ui.canvas.StrokeStyle { width: 1.0, ink: c }
+                    let d = 0.0 - high
+                    let n: u64 = 0
+                    while d < w && n < 250 {
+                        c2.line(ui.canvas.Pt.new(d, high), ui.canvas.Pt.new(d + high, 0.0), st)
+                        d += 6.0
+                        n += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn strip(t: Trace, m: Strip, rec: Tracks, s: Scale, k: Ink, y: f32, mut v: ui.View<Msg>) {
+    let foot = y + STRIP_H - 6.5
+    fill(mut v, 18.0, y - 3.5, GUT - 18.0 + s.w, 1.0, k.line)
+    name_line(mut v, m.name, m.role, m.trouble, y + 12.0, 13.0, k)
+    let x = 18.0
+    if !m.cpu.text.is_empty() {
+        mark(mut v, m.cpu.text, x, y + 26.0, 10.5, MONO, k.fg, .Left)
+        let next = x + wide(mut v, m.cpu.text, 10.5, MONO) + 6.3
+        mark(mut v, m.cpu.rest, next, y + 26.0, 10.5, MONO, k.soft, .Left)
+        let mem = std.f32.max(next + wide(mut v, m.cpu.rest, 10.5, MONO) + 18.9, x + 75.0)
+        mark(mut v, m.mem.text, mem, y + 26.0, 10.5, MONO, k.fg, .Left)
+        mark(mut v, m.mem.rest, mem + wide(mut v, m.mem.text, 10.5, MONO) + 6.3, y + 26.0, 10.5, MONO, k.soft, .Left)
+    }
+    let tall = STRIP_H - 11.5
+    // A spare machine that has got a job shows it as a block as high as its share of the cores.
+    for i in m.tasks {
+        let j: view Task = t.tasks[i]
+        if j.to < s.t0 { continue }
+        let (a, e) = extent(s, j)
+        let c = k.hue(j.hue)
+        if !j.echo { fill(mut v, GUT + a, foot - tall, e - a, tall, mix(k.bg, c, 0.24)) }
+        if j.bad { fill(mut v, GUT + e - 3.0, foot - tall, 3.0, tall, k.bad) }
+        if j.id == t.picked && !j.echo { outline(mut v, GUT + a - 1.5, foot - tall - 1.5, e - a + 3.0, tall + 3.0, 0.0, 1.5, k.fg) }
+    }
+    if rec.find(m.id) is .Some(ix) {
+        let r: view Record = rec.all[ix]
+        let steps = steps_of(r, step_of(s.t0), step_of(t.now) + 1, s.bin(3.0))
+        let most: i32 = 0
+        for p in steps { if p.load > most { most = p.load } }
+        // Whole cores, with a little air.
+        let top = std.f32.max(std.f32.ceil(most.to_f32() * 0.1 * 1.15), 1.0)
+        let shade = mix(k.bg, k.own, 0.3)
+        let was: Option<f32> = .None
+        let end: i64 = 0
+        for p in steps {
+            let a = std.f32.max(half(s.x((p.from - 1) * STEP_MS)), 0.0)
+            let e = std.f32.min(half(s.x((p.to - 1) * STEP_MS)), s.x(t.now))
+            let up = foot - p.load.to_f32() * 0.1 / top * tall
+            fill(mut v, GUT + a, up, e - a, foot - up, shade)
+            fill(mut v, GUT + a, up - 0.6, e - a, 1.2, k.own)
+            if was is .Some(b) {
+                if end == p.from { fill(mut v, GUT + a - 0.6, std.f32.min(b, up) - 0.6, 1.2, (b - up).abs() + 1.2, k.own) }
+            }
+            was = .Some(up)
+            end = p.to
+        }
+        mark(mut v, "${top.to_u64()}", GUT - 6.0, y + 8.0, 8.5, MONO, k.dim, .Right)
+        mark(mut v, "0", GUT - 6.0, foot + 1.0, 8.5, MONO, k.dim, .Right)
+        reboot_mark(m.boot_ms, r, s, foot - tall, tall, k, mut v)
+    }
+}
+
+priv fn reboot_mark(boot_ms: i64, r: Record, s: Scale, y: f32, high: f32, k: Ink, mut v: ui.View<Msg>) {
+    if boot_ms <= s.t0 || boot_ms > s.t1 { return }
+    let a = std.f32.max(s.x((r.last_before(step_of(boot_ms)) ?? step_of(boot_ms)) * STEP_MS), 0.0)
+    fill(mut v, GUT + a, y, std.f32.max(s.x(boot_ms) - a, 2.0), high, mix(k.bg, k.soft, 0.4))
+}
+
+/// The dashed line under the pointer and what is there.
+priv fn hint(t: Trace, rec: Tracks, s: Scale, zone_s: i64, a: Aim, k: Ink, w: f32, seen: f32, full: f32, mut v: ui.View<Msg>) {
+    let x = a.x - GUT
+    if x < 0.0 || x > s.w { return }
+    let rows = hint_rows(t, rec, s, zone_s, x, a.y)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("hint", ui.Box { w: .Fixed(w), h: .Fixed(full), style: layer }) { mut v =>
+        let y: f32 = 0.0
+        while y < full { fill(mut v, half(a.x), y, 1.0, 2.0, k.soft); y += 5.0 }
+        let wmax: f32 = 0.0
+        for r in rows { wmax = std.f32.max(wmax, wide(mut v, r, 10.5, MONO)) }
+        let (bw, bh) = (wmax + 16.0, 10.0 + 15.0 * rows.len().to_f32())
+        let bx = if a.x + 14.0 + bw > w - 6.0 { a.x - 14.0 - bw } else { a.x + 14.0 }
+        let by = std.f32.max(if a.y + 14.0 + bh > full { a.y - 8.0 - bh } else { a.y + 10.0 }, 0.0)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx, by, bw, bh), fill: k.fg, radius: 3.0 })
+        for i in 0..rows.len() { mark(mut v, rows[i], bx + 8.0, by + 16.0 + 15.0 * i.to_f32(), 10.5, MONO, k.bg, .Left) }
+    }
+    v.decorative()
+}
+
+/// Time, core and job under a point of the lanes.
+pub fn hint_rows(t: Trace, rec: Tracks, s: Scale, zone_s: i64, x: f32, y: f32) -> Vec<str> {
+    let l = t.lang
+    let ms = s.time(x)
+    let out: Vec<str> = [clock(ms, zone_s, true)]
+    let place = t.under(y)
+    match place {
+        .Lane { block, core } => out[0] = if core < t.blocks[block].cores { "${out[0]}   ${l.core(core)}" } else { "${out[0]}   ${l.cores_unknown()}" }
+        .Strip(ix) => out[0] = "${out[0]}   ${t.strips[ix].name}"
+        _ => {}
+    }
+    if t.task_at(x, y, s.w) is .Some(i) {
+        let j: view Task = t.tasks[i]
+        out.push(if j.project.is_empty() { j.name.clone() } else { "${j.name}  ${j.project}" })
+        let line = ""
+        for part in [j.who.clone(), l.cores(j.cpu), j.end.clone()] {
+            if part.is_empty() { continue }
+            if !line.is_empty() { line.push(", ") }
+            line.push(part)
+        }
+        out.push(line)
+        if place is .Lane { block, .. } { if !j.live && !is_recorded(rec, t.blocks[block], j) { out.push(l.load_unrecorded()) } }
+        return out
+    }
+    if ms > t.now { return out }
+    match place {
+        .Lane { block, core } => {
+            let load = if rec.find(t.blocks[block].id) is .Some(ix) { rec.all[ix].level(core, step_of(ms), step_of(ms) + 1) } else { UNKNOWN }
+            let word = if core == 0 { l.system() } else { l.side_free() }
+            out.push(if load == UNKNOWN { l.no_record() } else if load == 0 { word } else { "$word, ${l.percent(load.to_u64() * 10)}" })
+        }
+        .Strip(ix) => {
+            let load = if rec.find(t.strips[ix].id) is .Some(i) { rec.all[i].load(step_of(ms), step_of(ms) + 1) } else { NO_LOAD }
+            out.push(if load == NO_LOAD { l.no_record() } else { l.cores(load.to_f64() / 10.0) })
+        }
+        _ => {}
+    }
+    out
+}

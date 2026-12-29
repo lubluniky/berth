@@ -1,0 +1,233 @@
+/// Draws a `Screen`: the top line, the numbers, one of the two pictures and the lower part.
+/// No decisions here beyond colors and widths.
+namespace berthapp
+
+pub const TOP_H: f32 = 44.0
+pub const FIGURES_H: f32 = 74.0
+pub const ALARM_H: f32 = 30.0
+/// The line about rented GPU machines, and one of `berth`'s words about them.
+pub const GPU_LINE_H: f32 = 28.0
+priv const NOTE_H: f32 = 26.0
+/// Below this width the numbers say less.
+priv const ROOMY: f32 = 1060.0
+/// The window's own buttons float over the content up to here.
+priv const LIGHTS_W: f32 = 90.0
+
+/// How high the lower part is in a window `h` high.
+pub fn low_height(h: f32) -> f32 { std.f32.clamp(std.f32.round(h * 0.3375), 190.0, 270.0) }
+
+priv fn look_tab(mut v: ui.View<Msg>, key: str, label: str, look: Look, now: Look, k: Ink) {
+    let on = look == now
+    let c = if on { k.fg } else { k.soft }
+    let tw = wide(mut v, label, 13.0, TEXT_MED) + 24.0
+    v.col(key, ui.Box { w: .Fixed(tw), h: .Fixed(TOP_H - 1.0) }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+            color: .Some(c), hover_color: .Some(k.fg), font: ui.Font.sized(13.0, TEXT_MED), pad: ui.Insets.xy(12.0, 12.0)
+        })
+        v.button_styled("b", label, st, .Show(look))
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.spacer("push", .Fill, .Fill)
+        let under = v.style(ui.Style { bg: .Some(if on { k.fg } else { ui.Color.clear() }) })
+        v.rect("under", ui.Box { h: .Fixed(2.0), style: under })
+        v.decorative()
+    }
+}
+
+priv fn legend_item(mut v: ui.View<Msg>, key: str, name: str, c: ui.Color, k: Ink) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        square(mut v, "s", 10.0, c)
+        line(mut v, "t", name, .Hug, 12.0, TEXT, k.soft)
+    }
+}
+
+/// What the colors mean. The words that everybody learns once give way first, then the projects.
+priv fn legend(s: Screen, k: Ink, room: f32, mut v: ui.View<Msg>) {
+    let gap: f32 = 16.0
+    let (works, holds) = (s.lang.core_works(), s.lang.core_idles())
+    let fixed = wide(mut v, works, 12.0, TEXT) + wide(mut v, holds, 12.0, TEXT) + 32.0 + 2.0 * gap + 10.0
+    let left_over = room
+    let names: f32 = 0.0
+    for x in s.legend { names += wide(mut v, x.name, 12.0, TEXT) + 16.0 + gap }
+    let with_words = names + fixed <= room
+    if with_words { left_over -= fixed }
+    v.row("legend", ui.Box { w: .Hug, h: .Fill, align: .Center, gap }) { mut v =>
+        for i in 0..s.legend.len() {
+            let x: view Named = s.legend[i]
+            left_over -= wide(mut v, x.name, 12.0, TEXT) + 16.0 + gap
+            if left_over < 0.0 { break }
+            legend_item(mut v, "p$i", x.name, k.hue(x.hue), k)
+        }
+        if with_words {
+            v.spacer("air", .Fixed(0.0), .Fixed(1.0))
+            legend_item(mut v, "works", works, k.fg, k)
+            legend_item(mut v, "holds", holds, mix(k.bg, k.fg, 0.28), k)
+        }
+    }
+}
+
+priv fn top(s: Screen, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: LIGHTS_W, top: 0.0, right: 18.0, bottom: 0.0 } })
+    v.row("top", ui.Box { w: .Fixed(w), h: .Fixed(TOP_H - 1.0), align: .Center, gap: 0.0, style: pad }) { mut v =>
+        look_tab(mut v, "overview", s.lang.overview(), .Overview, s.look, k)
+        look_tab(mut v, "map", s.lang.map(), .Map, s.look, k)
+        v.spacer("push", .Fill, .Fill)
+        legend(s, k, w - LIGHTS_W - 18.0 - 150.0 - 80.0, mut v)
+        v.spacer("air", .Fixed(16.0), .Fixed(1.0))
+        let st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), radius: 3.0, border_w: 1.0, border: .Some(k.line2)
+            color: .Some(k.soft), hover_color: .Some(k.fg), font: ui.Font.sized(12.0, TEXT), pad: ui.Insets.xy(10.0, 5.0)
+        })
+        v.button_styled("light", if s.light { s.lang.to_dark() } else { s.lang.to_light() }, st, .FlipLight)
+    }
+    rule_h(mut v, "under-top", k.line)
+}
+
+priv fn alarm(l: Lang, a: Alarm, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) })
+    v.row("alarm", ui.Box { w: .Fixed(w), h: .Fixed(ALARM_H - 1.0), align: .Center, gap: 10.0, style: st }) { mut v =>
+        square(mut v, "s", 10.0, k.bad)
+        line(mut v, "title", a.title, .Hug, 12.5, TEXT_MED, k.bad)
+        line(mut v, "text", a.text, .Fill, 12.5, TEXT, k.fg)
+        if a.can_retry { word_button(mut v, "again", l.retry_now(), 12.5, TEXT, k.soft, k.fg, .Retry) }
+    }
+    rule_h(mut v, "under-alarm", k.line)
+}
+
+/// What `berth` warns about, a line each. A low window has room for one; the rest is counted.
+priv fn warnings(l: Lang, notes: Vec<str>, most: u64, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    let n = if notes.len() < most { notes.len() } else { most }
+    let st = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) })
+    v.col("gpu-notes", ui.Box { w: .Fixed(w), h: .Fixed(NOTE_H * n.to_f32() - 1.0) }) { mut v =>
+        for i in 0..n {
+            v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(NOTE_H), align: .Center, gap: 10.0, style: st }) { mut v =>
+                square(mut v, "s", 10.0, k.bad)
+                line(mut v, "title", l.gpus(), .Hug, 12.5, TEXT_MED, k.bad)
+                line(mut v, "text", notes[i], .Fill, 12.5, TEXT, k.fg)
+                if i + 1 == n && notes.len() > n { line(mut v, "more", l.and_more(notes.len() - n), .Hug, 12.5, TEXT_MED, k.bad) }
+            }
+        }
+    }
+    rule_h(mut v, "under-notes", k.line)
+}
+
+/// How many machines with GPUs are rented and what they cost.
+priv fn gpu_row(l: Lang, text: str, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(18.0, 0.0) })
+    v.row("gpus", ui.Box { w: .Fixed(w), h: .Fixed(GPU_LINE_H - 1.0), align: .Center, gap: 10.0, style: st }) { mut v =>
+        line(mut v, "label", l.gpus(), .Hug, 12.0, TEXT, k.soft)
+        line(mut v, "text", text, .Fill, 11.0, MONO, k.fg)
+    }
+    rule_h(mut v, "under-gpus", k.line)
+}
+
+priv fn figures(s: Screen, k: Ink, w: f32, mut v: ui.View<Msg>) {
+    let shares: f32 = 0.0
+    for f in s.figures { shares += if f.wide { 1.32f32 } else { 1.0f32 } }
+    v.stack("figures", ui.Box { w: .Fixed(w), h: .Fixed(FIGURES_H) }) { mut v =>
+        fill(mut v, 0.0, FIGURES_H - 1.0, w, 1.0, k.line)
+        let x: f32 = 0.0
+        // Marks of a group come before its children.
+        for i in 0..s.figures.len() {
+            if i > 0 { fill(mut v, std.f32.round(x), 0.0, 1.0, FIGURES_H, k.line) }
+            x += w / shares * (if s.figures[i].wide { 1.32f32 } else { 1.0f32 })
+        }
+        x = 0.0
+        for i in 0..s.figures.len() {
+            let f: view Figure = s.figures[i]
+            let each = w / shares * (if f.wide { 1.32f32 } else { 1.0f32 })
+            let from = x + 18.0
+            let room = each - 24.0
+            v.stack("f$i", ui.Box { w: .Fixed(x + each), h: .Fixed(FIGURES_H) }) { mut v =>
+                let _ = text_at(mut v, "label", f.label, from, 22.5, room, 12.0, TEXT, k.soft)
+                let to = from
+                for b in 0..f.bits.len() {
+                    let bit: view Bit = f.bits[b]
+                    if b > 0 { to += if bit.big { 9.0f32 } else { 8.0f32 } }
+                    to += text_at(mut v, "b$b", bit.text, to, 45.0, room - (to - from), if bit.big { 18.0 } else { 11.0 }, MONO, if bit.big { k.fg } else { k.soft })
+                }
+                let full = wide(mut v, f.sub, 11.5, TEXT) <= room
+                let _ = text_at(mut v, "sub", if full { f.sub } else { f.short }, from, 61.5, room, 11.5, TEXT, k.soft)
+            }
+            x += each
+        }
+    }
+}
+
+priv fn ask(l: Lang, a: Ask, k: Ink, mut v: ui.View<Msg>) {
+    ui.kit.dialog(mut v, "ask", true, a.title, k.theme(), .CancelStop) { mut v =>
+        para(mut v, "text", a.text, 13.0, k.soft)
+        v.row("buttons", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            ui.kit.button(mut v, "no", l.stop_no(), ui.kit.ButtonStyle { kind: .Secondary }, k.theme(), .CancelStop)
+            ui.kit.button(mut v, "yes", l.stop(), ui.kit.ButtonStyle { kind: .Danger }, k.theme(), .ConfirmStop)
+        }
+    }
+}
+
+priv fn toast(l: Lang, t: Toast, k: Ink, mut v: ui.View<Msg>) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.all(18.0) })
+    v.col("toast", ui.Box { h: .Fill, style: layer }) { mut v =>
+        v.spacer("push", .Fill, .Fill)
+        let st = v.style(ui.Style { overlay: true, bg: .Some(k.fg), radius: 3.0, pad: ui.Insets.xy(12.0, 7.0) })
+        v.row("in", ui.Box { w: .Hug, align: .Center, gap: 14.0, style: st }) { mut v =>
+            if !t.good { square(mut v, "s", 10.0, k.bad) }
+            let words = v.style(ink_style(12.5, TEXT, k.bg))
+            v.text_box("text", t.text, .Fixed(std.f32.min(wide(mut v, t.text, 12.5, TEXT) + 2.0, 620.0)), .Hug, words)
+            word_button(mut v, "ok", l.got_it(), 12.5, TEXT_MED, k.bg, k.bg, .CloseNotice)
+        }
+    }
+}
+
+priv fn waiting(s: Screen, k: Ink, mut v: ui.View<Msg>) {
+    v.col("waiting", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+        line(mut v, "title", s.title, .Hug, 18.0, TEXT_SEMI, k.fg)
+        let room = v.width() - 48.0
+        // A path or a reason may be longer than the window is wide: they wrap.
+        for (key, text, size, face, c) in [("path", s.path.clone(), 12.0f32, MONO, k.fg), ("note", s.note.clone(), 13.0f32, TEXT, k.soft)] {
+            if text.is_empty() { continue }
+            let full = wide(mut v, text, size, face) + 2.0
+            let st = v.style(ui.Style { font: ui.Font { align: .Center, ..ui.Font.sized(size, face) }, color: .Some(c) })
+            v.text_box(key, text, .Fixed(std.f32.min(full, room)), .Hug, st)
+        }
+    }
+}
+
+pub fn draw(s: Screen, rec: Tracks, mut v: ui.View<Msg>) { draw_over(s, rec, mut v) { _x, _y, _w, _h => () } }
+
+/// Draws `s`. `over` hears where the pointer is on the map and how large the map's view is.
+pub fn draw_over(s: Screen, rec: Tracks, mut v: ui.View<Msg>, over: |f32, f32, f32, f32| -> ()) {
+    let k = ink(s.light)
+    let w = v.width()
+    let h = v.height()
+    let bg = v.style(ui.Style { bg: .Some(k.bg) })
+    v.stack("root", ui.Box { h: .Fill, style: bg }) { mut v =>
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            top(s, k, w, mut v)
+            let left_h = h - TOP_H
+            if s.trouble is .Some(a) { alarm(s.lang, a, k, w, mut v); left_h -= ALARM_H }
+            if !s.gpu_notes.is_empty() {
+                let most: u64 = if h < 640.0 { 1 } else { 3 }
+                warnings(s.lang, s.gpu_notes, most, k, w, mut v)
+                left_h -= NOTE_H * (if s.gpu_notes.len() < most { s.gpu_notes.len() } else { most }).to_f32()
+            }
+            if !s.has_data { waiting(s, k, mut v) } else {
+                let low_h = if s.low.wide_log { left_h } else { low_height(h) }
+                if !s.low.wide_log {
+                    let faded = v.style(ui.Style { opacity: if s.stale { STALE_ALPHA } else { 1.0 } })
+                    v.col("upper", ui.Box { w: .Fixed(w), h: .Fixed(left_h - low_h), style: faded }) { mut v =>
+                        if s.trace is .Some(t) {
+                            figures(s, k, w, mut v)
+                            let gpu_h = if s.gpus.is_empty() { 0.0f32 } else { gpu_row(s.lang, s.gpus, k, w, mut v); GPU_LINE_H }
+                            draw_trace(t, rec, s.zone_s, k, w, left_h - low_h - FIGURES_H - gpu_h, mut v)
+                        }
+                        if s.map is .Some(m) { draw_map(m, k, w, left_h - low_h, mut v, over) }
+                    }
+                }
+                draw_low(s.low, s.stale, k, w, low_h, mut v)
+            }
+        }
+        if s.toast is .Some(t) { toast(s.lang, t, k, mut v) }
+        if s.ask is .Some(a) { ask(s.lang, a, k, mut v) }
+        v.key(.Escape, ui.Mods {}, .Close)
+    }
+}

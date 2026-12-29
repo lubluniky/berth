@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 636" width="380" height="636" role="img" aria-labelledby="t d">
+<title id="t">The way of a task</title>
+<desc id="d">Berth on your Mac packs the work tree, asks all servers at once and sends what is missing to the best one. The server books memory and disk, starts a container, runs the command and sends back output, exit code and the files you asked for.</desc>
+<rect width="380" height="636" rx="6" fill="#0c1715"/>
+<rect x="16" y="16" width="348" height="156" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
+<text x="30" y="41" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">Your Mac</text>
+<text x="30" y="66" font-size="15" fill="#b9a2f7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace">berth run -- &#x27;pnpm test&#x27;</text>
+<text x="30" y="93" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Packs your files as they are now, with</text>
+<text x="30" y="113" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">uncommitted edits, without .git and</text>
+<text x="30" y="133" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">without what Git ignores. Stops if one</text>
+<text x="30" y="153" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">looks like a key.</text>
+<path d="M46 172L46 250" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
+<path d="M41 248L46 256L51 248Z" fill="#b9a2f7"/>
+<text x="64" y="196" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">asks all servers at once what is free,</text>
+<text x="64" y="216" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">takes room at the best one, then sends</text>
+<text x="64" y="236" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">the pieces of files it does not have</text>
+<rect x="16" y="256" width="348" height="196" rx="3" fill="#10201c" stroke="#b9a2f7" stroke-width="1.5"/>
+<text x="30" y="282" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">The server</text>
+<text x="350" y="282" font-size="15" fill="#8ca39b" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" text-anchor="end">fox</text>
+<text x="30" y="310" font-size="15" fill="#b9a2f7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace">1</text>
+<text x="52" y="310" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">books memory and disk for the task</text>
+<text x="30" y="335" font-size="15" fill="#b9a2f7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace">2</text>
+<text x="52" y="335" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">starts a container with hard limits</text>
+<text x="30" y="360" font-size="15" fill="#b9a2f7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace">3</text>
+<text x="52" y="360" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">puts your files into it</text>
+<text x="30" y="385" font-size="15" fill="#b9a2f7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace">4</text>
+<text x="52" y="385" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">gives it cores, or it waits for them</text>
+<text x="30" y="410" font-size="15" fill="#b9a2f7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace">5</text>
+<text x="52" y="410" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">runs the command</text>
+<text x="30" y="435" font-size="15" fill="#b9a2f7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace">6</text>
+<text x="52" y="435" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">removes the container</text>
+<path d="M46 452L46 530" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
+<path d="M41 528L46 536L51 528Z" fill="#b9a2f7"/>
+<text x="64" y="476" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">live output and the exit code; files</text>
+<text x="64" y="496" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">only if you asked: --collect dist</text>
+<rect x="16" y="536" width="348" height="84" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
+<text x="30" y="562" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">Your Mac</text>
+<text x="30" y="586" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">The same exit code, as if the command</text>
+<text x="30" y="606" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">had run here.</text>
+</svg>

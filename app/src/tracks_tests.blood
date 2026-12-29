@@ -1,0 +1,141 @@
+namespace berthapp
+
+priv const BEAR_CORES: u64 = 4
+
+/// A piece about `bear` whose first sample is step `at`.
+priv fn piece(at: i64, cores: Vec<str>, total: Vec<f64>) -> Track {
+    Track { machine: "bear", from_ms: at * STEP_MS, step_ms: STEP_MS, cores: .Some(cores.clone()), total: .Some(total.clone()) }
+}
+
+priv fn bear_at(step: i64, used: f64, move tracks: Vec<Track>) -> Snapshot {
+    Snapshot { time_ms: step * STEP_MS, machines: [Machine { name: "bear", state: "online", last_seen_ms: step * STEP_MS, cpu_total: 4.0, cpu_used: used }], tracks: move tracks }
+}
+
+priv fn levels(r: Record, core: u64, from: i64, to: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for s in from..to { out.push(r.level(core, s, s + 1)) }
+    out
+}
+
+priv fn loads(r: Record, from: i64, to: i64) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for s in from..to { out.push(r.load(s, s + 1)) }
+    out
+}
+
+const S0: i64 = 895_000_000
+
+test "pieces that overlap make one record, and the later word counts" {
+    let t = Tracks {}
+    let s = bear_at(S0 + 3, 1.0, [piece(S0, ["abck", "aaaa"], [0.0, 1.0, 2.0, 10.0])])
+    t.accept(mut s)
+    assert s.tracks.is_empty() && t.all.len() == 1 && t.rev == 1
+    let u = bear_at(S0 + 5, 1.0, [piece(S0 + 2, ["fgkk", "bbbb"], [5.0, 6.0, 7.0, 8.0])])
+    t.accept(mut u)
+    let r: view Record = t.all[0]
+    assert levels(r, 0, S0, S0 + 6) == [0, 1, 5, 6, 10, 10]
+    assert levels(r, 1, S0, S0 + 6) == [0, 0, 1, 1, 1, 1]
+    assert loads(r, S0, S0 + 6) == [0, 1, 5, 6, 7, 8]
+}
+
+test "a hole stays a hole, never wipes out what is known, and can be filled later" {
+    let t = Tracks {}
+    let s = bear_at(S0 + 4, 0.0, [piece(S0, ["bb..b"], [1.0, 1.0, -1.0, -1.0, 1.0])])
+    t.accept(mut s)
+    assert levels(t.all[0], 0, S0, S0 + 5) == [1, 1, UNKNOWN, UNKNOWN, 1]
+    assert loads(t.all[0], S0 + 1, S0 + 4) == [1, NO_LOAD, NO_LOAD]
+    let u = bear_at(S0 + 4, 0.0, [piece(S0, ["..cc."], [-1.0, -1.0, 3.0, 3.0, -1.0])])
+    t.accept(mut u)
+    assert levels(t.all[0], 0, S0, S0 + 5) == [1, 1, 2, 2, 1]
+    assert loads(t.all[0], S0, S0 + 5) == [1, 1, 3, 3, 1]
+    assert t.all[0].last_before(S0 + 3) == .Some(S0 + 2) && t.all[0].last_before(S0) is .None
+}
+
+test "the hour of a machine may come after its last seconds" {
+    let t = Tracks {}
+    let s = bear_at(S0, 1.0, [piece(S0 - 1, ["kk"], [10.0, 10.0])])
+    t.accept(mut s)
+    let row = ""
+    let sums: Vec<f64> = []
+    for _i in 0..1800u64 { row.push("d"); sums.push(4.0) }
+    let u = bear_at(S0 + 1, 1.0, [piece(S0 - 1799, [row], sums)])
+    t.accept(mut u)
+    let r: view Record = t.all[0]
+    assert r.level(0, S0 - 1799, S0 - 1000) == 3 && r.load(S0 - 1799, S0 - 1000) == 4
+    assert r.first == S0 - 1799 && r.cores[0].len() == r.total.len()
+}
+
+test "a day of pieces takes no more room than an hour" {
+    let t = Tracks {}
+    let at = S0
+    while at < S0 + 43_200 {
+        let s = bear_at(at + 299, 1.0, [])
+        let row = ""
+    let sums: Vec<f64> = []
+        for _i in 0..300u64 { row.push("b"); sums.push(1.0) }
+        s.tracks = [piece(at, [row.clone(), row.clone(), row.clone(), row], sums)]
+        t.accept(mut s)
+        at += 300
+    }
+    let r: view Record = t.all[0]
+    assert r.total.len() <= 2100 && r.cores.len() == BEAR_CORES && r.cores[3].len() == r.total.len()
+    assert r.level(3, S0 + 43_199, S0 + 43_200) == 1 && r.level(3, S0, S0 + 300) == UNKNOWN
+}
+
+test "a mac without a record is remembered from the snapshots" {
+    let t = Tracks {}
+    for i in 0..5i64 {
+        let s = Snapshot { time_ms: (S0 + i * 3) * STEP_MS, machines: [Machine { name: "laptop", kind: "launcher", state: "online", last_seen_ms: (S0 + i * 3) * STEP_MS, cpu_used: 1.5 }] }
+        t.accept(mut s)
+    }
+    // Between two of them the load is what the later one says.
+    assert loads(t.all[0], S0, S0 + 13) == [15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]
+    // It slept for ten minutes: nobody knows what it did.
+    let s = Snapshot { time_ms: (S0 + 312) * STEP_MS, machines: [Machine { name: "laptop", kind: "launcher", state: "online", last_seen_ms: (S0 + 312) * STEP_MS, cpu_used: 2.0 }] }
+    t.accept(mut s)
+    assert t.all[0].load(S0 + 20, S0 + 280) == NO_LOAD && t.all[0].load(S0 + 312, S0 + 313) == 20
+}
+
+test "pieces with impossible sizes, times and letters change nothing" {
+    let t = Tracks {}
+    let bad: Vec<Track> = [piece(S0 + 100_000, ["k"], [1.0]), piece(-5, ["k"], [1.0]), Track { machine: "bear", from_ms: S0 * STEP_MS, step_ms: 0, cores: .Some(["k"]), total: .None }]
+    bad.push(Track { machine: "bear", from_ms: S0 * STEP_MS, step_ms: STEP_MS, cores: .Some(["zZ\u{1}л"]), total: .Some([1.0e300, -7.0, 0.0 / 0.0]) })
+    bad.push(Track { machine: "nobody", from_ms: S0 * STEP_MS, step_ms: STEP_MS, cores: .None, total: .Some([1.0]) })
+    let s = bear_at(S0 + 2, 0.7, move bad)
+    t.accept(mut s)
+    assert t.all.len() == 1 && t.all[0].level(0, S0 - 100, S0 + 100) == UNKNOWN
+    assert t.all[0].load(S0 + 2, S0 + 3) == 7 && t.all[0].total.len() < 20
+}
+
+test "another step than ours lands on the same times" {
+    let t = Tracks {}
+    let s = bear_at(S0 + 8, 0.0, [Track { machine: "bear", from_ms: (S0 + 2) * STEP_MS, step_ms: 3 * STEP_MS, cores: .Some(["bck"]), total: .Some([1.0, 2.0, 10.0]) }])
+    t.accept(mut s)
+    assert levels(t.all[0], 0, S0 + 2, S0 + 9) == [1, 2, 2, 2, 10, 10, 10]
+}
+
+test "a machine nobody has heard of for an hour is forgotten" {
+    let t = Tracks {}
+    let s = bear_at(S0, 1.0, [])
+    t.accept(mut s)
+    let u = Snapshot { time_ms: (S0 + 5000) * STEP_MS }
+    t.accept(mut u)
+    assert t.all.is_empty()
+}
+
+test "core numbers are read in both forms, and nonsense is no cores" {
+    assert read_cpus("1-8,10") == [1, 2, 3, 4, 5, 6, 7, 8, 10] && read_cpus("3,1,2,2") == [1, 2, 3] && read_cpus("0") == [0]
+    for bad in ["", "-", "1-", "a", "1,,2", "5-3", "1-99999999", "1 2", "1-2-3", "1,"] { assert read_cpus(bad).is_empty() }
+    assert cpu_words(read_cpus("1,2,3,5,7-8")) == "1–3, 5, 7–8"
+    assert runs([1, 2, 3, 9]) == [Run { lo: 1, hi: 3 }, Run { lo: 9, hi: 9 }]
+}
+
+test "a reboot isn't smoothed over" {
+    let t = Tracks {}
+    let s = bear_at(S0, 1.0, [])
+    t.accept(mut s)
+    let u = bear_at(S0 + 12, 2.0, [])
+    u.machines[0].boot_ms = (S0 + 9) * STEP_MS
+    t.accept(mut u)
+    assert loads(t.all[0], S0, S0 + 13) == [10, NO_LOAD, NO_LOAD, NO_LOAD, NO_LOAD, NO_LOAD, NO_LOAD, NO_LOAD, NO_LOAD, NO_LOAD, NO_LOAD, NO_LOAD, 20]
+}

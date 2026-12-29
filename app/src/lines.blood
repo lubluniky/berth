@@ -1,0 +1,41 @@
+/// Cuts a stream into lines, and never keeps more than a bounded piece of one.
+namespace berthapp
+
+/// The longest snapshot line that is read. 200 finished jobs take about 100 KB.
+pub const LINE_MAX: u64 = 4_194_304
+
+pub struct Lines {
+    priv buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The rest of a line that was too long is being skipped.
+    priv skipping: bool = false
+}
+
+/// Takes a piece of the stream. Calls `each` for every line that it completes; a line that was too
+/// long comes as an empty one, so it still counts as garbled.
+pub fn Lines.feed(mut l: Lines, bytes: [u8], each: |[u8]| -> ()) {
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != '\n' { continue }
+        l.keep(bytes[from..i])
+        each(l.buffer.view_of())
+        l.buffer.clear()
+        l.skipping = false
+        from = i + 1
+    }
+    l.keep(bytes[from..])
+}
+
+priv fn Lines.keep(mut l: Lines, bytes: [u8]) {
+    if l.skipping || bytes.len() == 0 { return }
+    if l.buffer.len() + bytes.len() > LINE_MAX {
+        l.buffer = std.bytes.Bytes.new()
+        l.skipping = true
+        return
+    }
+    l.buffer.push_bytes(bytes)
+}
+
+pub fn Lines.reset(mut l: Lines) {
+    l.buffer.clear()
+    l.skipping = false
+}

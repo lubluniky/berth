@@ -1,0 +1,372 @@
+{
+  "format": 1,
+  "version": "x",
+  "at": "1970-01-01T00:00:01Z",
+  "swapped": 1,
+  "boxes": [
+    {
+      "weight": 1,
+      "box": {
+        "mem_grows": 1,
+        "mem_files_mb": 1,
+        "mem_max_mb": 1,
+        "mem_largest_mb": 1,
+        "id": "s1-abcdef",
+        "machine": "x",
+        "state": "x",
+        "error": "x",
+        "agent": "x",
+        "client": "x",
+        "project": "x",
+        "command": "x",
+        "image": "x",
+        "keep": true,
+        "cpu": 1,
+        "cpus": "x",
+        "mem_mb": 1,
+        "disk_gb": 1,
+        "files": "x",
+        "cpu_used": 1,
+        "mem_used_mb": 1,
+        "disk_used_mb": 1,
+        "created_ms": 1,
+        "started_ms": 1,
+        "expires_ms": 1,
+        "idle_ms": 1
+      },
+      "spec": {
+        "ID": "s1-abcdef",
+        "CPUs": [
+          1
+        ],
+        "Late": true,
+        "MemMB": 1,
+        "DiskGB": 1,
+        "InMemory": true,
+        "Image": "x",
+        "CacheKey": "x",
+        "FreshCache": true,
+        "UIDBase": 1,
+        "Vouched": true
+      },
+      "peer": "x",
+      "hold": 1,
+      "expires": "1970-01-01T00:00:01Z",
+      "hard_stop": "1970-01-01T00:00:01Z",
+      "created": "1970-01-01T00:00:01Z",
+      "fail": {
+        "code": "x",
+        "error": "x"
+      },
+      "execs": 1,
+      "choice": {
+        "exclude": [
+          "x"
+        ],
+        "allow": [
+          "x"
+        ]
+      },
+      "last": "x",
+      "closing": true,
+      "stopped": true,
+      "result": "x",
+      "reason": "x",
+      "exec_req": {
+        "x": "x"
+      },
+      "usage": {
+        "CPUSeconds": 1,
+        "MemMB": 1,
+        "PeakMB": 1,
+        "DiskMB": 1,
+        "LayerMB": 1,
+        "OOMKills": 1,
+        "OOMs": 1,
+        "OOMKnown": true,
+        "Full": true,
+        "LayerFull": true,
+        "CacheFull": true
+      },
+      "layer": true,
+      "full": true,
+      "no_cache": true,
+      "sampled": "1970-01-01T00:00:01Z",
+      "req_id": "x",
+      "memory_low": "1970-01-01T00:00:01Z",
+      "pressure": {
+        "OOMs": 1,
+        "OOMUntil": "1970-01-01T00:00:01Z",
+        "High": 1,
+        "Quiet": true,
+        "Kills": 1,
+        "KillLimit": 1,
+        "Unconfirmed": 1
+      },
+      "tally": {
+        "all": {
+          "wait_ms": 1,
+          "wait_for": "x",
+          "send_from_ms": 1,
+          "send_to_ms": 1,
+          "send_bytes": 1,
+          "cores_wait_ms": 1
+        },
+        "next": {
+          "wait_ms": 1,
+          "wait_for": "x",
+          "send_from_ms": 1,
+          "send_to_ms": 1,
+          "send_bytes": 1,
+          "cores_wait_ms": 1
+        },
+        "cpu": 1,
+        "freed": "1970-01-01T00:00:01Z"
+      },
+      "whole": true,
+      "siblings": [
+        1
+      ],
+      "late": true,
+      "keeps": true,
+      "own": true,
+      "urgent": true,
+      "front": true,
+      "cores": [
+        1
+      ],
+      "leaves": [
+        1
+      ],
+      "aims": [
+        1
+      ],
+      "unsure": true,
+      "fails": 1,
+      "again": "1970-01-01T00:00:01Z",
+      "asked": "1970-01-01T00:00:01Z",
+      "room_wait": 1,
+      "ready_at": "1970-01-01T00:00:01Z",
+      "idle_at": "1970-01-01T00:00:01Z",
+      "left": 1,
+      "swept": "x",
+      "saved": true,
+      "tries": 1,
+      "why": "x",
+      "holders": {
+        "x": "x"
+      },
+      "named": true,
+      "acked": true,
+      "commands": [
+        {
+          "short": true,
+          "id": "x",
+          "req": {
+            "request_id": "x",
+            "command": "x",
+            "cwd": "x",
+            "env": {
+              "x": "x"
+            },
+            "timeout_s": 1,
+            "root": true,
+            "prep": true,
+            "queue": true,
+            "wait_s": 1,
+            "survive": true,
+            "collect": [
+              "x"
+            ]
+          },
+          "holder": "x",
+          "wanted": true,
+          "same": "x",
+          "pattern": "x",
+          "advice": {
+            "cpu": 1,
+            "mem_mb": 1,
+            "how": "x",
+            "runs": 1
+          },
+          "started": "1970-01-01T00:00:01Z",
+          "base": {
+            "CPUSeconds": 1,
+            "MemMB": 1,
+            "PeakMB": 1,
+            "DiskMB": 1,
+            "LayerMB": 1,
+            "OOMKills": 1,
+            "OOMs": 1,
+            "OOMKnown": true,
+            "Full": true,
+            "LayerFull": true,
+            "CacheFull": true
+          },
+          "stop": "x",
+          "reason": "x",
+          "begun": true,
+          "over": true,
+          "waited": {
+            "wait_ms": 1,
+            "wait_for": "x",
+            "send_from_ms": 1,
+            "send_to_ms": 1,
+            "send_bytes": 1,
+            "cores_wait_ms": 1
+          },
+          "queued": "1970-01-01T00:00:01Z",
+          "until": "1970-01-01T00:00:01Z",
+          "front": true,
+          "own": true,
+          "expires": "1970-01-01T00:00:01Z",
+          "entered": "1970-01-01T00:00:01Z",
+          "given": true,
+          "alone": "1970-01-01T00:00:01Z",
+          "ran": true,
+          "done": {
+            "mem_grows": 1,
+            "mem_files_mb": 1,
+            "mem_max_mb": 1,
+            "mem_largest_mb": 1,
+            "id": "x",
+            "machine": "x",
+            "agent": "x",
+            "client": "x",
+            "project": "x",
+            "command": "x",
+            "result": "x",
+            "reason": "x",
+            "exit_code": 1,
+            "crash": "x",
+            "cpu": 1,
+            "cpus": "x",
+            "mem_mb": 1,
+            "mem_peak_mb": 1,
+            "files": "x",
+            "cpu_seconds": 1,
+            "started_ms": 1,
+            "finished_ms": 1,
+            "duration_ms": 1,
+            "wait_ms": 1,
+            "wait_for": "x",
+            "send_from_ms": 1,
+            "send_to_ms": 1,
+            "send_bytes": 1,
+            "cores_wait_ms": 1,
+            "cpu_weight": 1,
+            "urgent": true,
+            "front": true,
+            "own_cores": true,
+            "hold_cores": true,
+            "patience_s": 1,
+            "same": "x",
+            "pattern": "x",
+            "advice": {
+              "cpu": 1,
+              "mem_mb": 1,
+              "how": "x",
+              "runs": 1
+            },
+            "hint": "x",
+            "wanted": true
+          },
+          "crash": "x",
+          "pid": 1,
+          "out": 1,
+          "err": 1
+        }
+      ],
+      "cur": 1,
+      "prep": 1,
+      "mine": 1,
+      "queue": [
+        1
+      ]
+    }
+  ],
+  "waiters": [
+    {
+      "waiter": {
+        "request_id": "x",
+        "agent": "x",
+        "client": "x",
+        "project": "x",
+        "command": "x",
+        "cpu": 1,
+        "mem_mb": 1,
+        "since_ms": 1,
+        "machines": [
+          "x"
+        ],
+        "box": "x"
+      },
+      "disk_gb": 1,
+      "front": true,
+      "first": "1970-01-01T00:00:01Z",
+      "last": "1970-01-01T00:00:01Z",
+      "ask": {
+        "request_id": "x",
+        "agent": "x",
+        "project": "x",
+        "command": "x",
+        "image": "x",
+        "cache_key": "x",
+        "cpu": 1,
+        "mem_mb": 1,
+        "disk_gb": 1,
+        "files": "x",
+        "keep": true,
+        "hold_s": 1,
+        "foreign": true,
+        "fresh_cache": true,
+        "waited_ms": 1,
+        "choice": {
+          "exclude": [
+            "x"
+          ],
+          "allow": [
+            "x"
+          ]
+        },
+        "late_cores": true,
+        "cores_now": true,
+        "hold_cores": true,
+        "own_cores": true,
+        "urgent": true,
+        "named": true
+      },
+      "lacks": [
+        "x"
+      ],
+      "lacked": {
+        "x": 1
+      }
+    }
+  ],
+  "logs": [
+    {
+      "id": "x",
+      "size": 1,
+      "limit": 1,
+      "full": true,
+      "done": true,
+      "exit": "AQ==",
+      "file": 1
+    }
+  ],
+  "killed": {
+    "x": {
+      "at": "1970-01-01T00:00:01Z",
+      "why": "x"
+    }
+  },
+  "all_at": "1970-01-01T00:00:01Z",
+  "strain": "x",
+  "calm": "1970-01-01T00:00:01Z",
+  "evicted": "1970-01-01T00:00:01Z",
+  "runtime": 1,
+  "socket": 1,
+  "tailnet": 1,
+  "address": "x"
+}

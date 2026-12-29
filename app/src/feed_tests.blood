@@ -1,0 +1,122 @@
+namespace berthapp
+
+priv const SEC: u64 = 1_000_000_000
+
+priv fn snap_of(time_ms: i64, names: Vec<str>) -> Snapshot {
+    let machines: Vec<Machine> = []
+    for n in names { machines.push(Machine { name: n.clone(), state: "online" }) }
+    Snapshot { time_ms, machines: move machines }
+}
+
+test "a snapshot turns stale after three of its own intervals" {
+    let f = Feed {}
+    assert f.is_stale(0, 0)
+    f.accept(snap_of(100_000, ["bear"]), 10 * SEC)
+    assert !f.is_stale(10 * SEC, 100_000)
+    assert !f.is_stale(16 * SEC, 106_000)
+    assert f.is_stale(17 * SEC, 107_000)
+    assert f.age_ms(17 * SEC, 107_000) == 7000
+}
+
+test "an old snapshot that has just arrived is stale, and so is one after the clock went back" {
+    let f = Feed {}
+    f.accept(snap_of(100_000, []), 10 * SEC)
+    assert f.is_stale(10 * SEC, 160_000)
+    assert !f.is_stale(11 * SEC, 50_000)
+    assert f.is_stale(18 * SEC, 50_000)
+}
+
+test "a snapshot asked for rarely lives longer" {
+    let f = Feed {}
+    let s = snap_of(100_000, [])
+    s.interval_ms = 15_000
+    f.accept(move s, 10 * SEC)
+    assert !f.is_stale(50 * SEC, 140_000)
+    assert f.is_stale(56 * SEC, 146_000)
+}
+
+test "a machine that left the snapshot is remembered until it returns or is dismissed" {
+    let f = Feed {}
+    f.accept(snap_of(1000, ["bear", "laptop"]), SEC)
+    f.accept(snap_of(3000, ["bear"]), 3 * SEC)
+    f.accept(snap_of(5000, ["bear"]), 5 * SEC)
+    assert f.gone.len() == 1
+    assert f.gone[0].name == "laptop" && f.gone[0].since_ms == 1000
+    f.accept(snap_of(7000, ["bear", "laptop"]), 7 * SEC)
+    assert f.gone.is_empty()
+    f.accept(snap_of(9000, ["laptop"]), 9 * SEC)
+    f.forget("bear")
+    assert f.gone.is_empty()
+}
+
+test "one torn line keeps the last snapshot, three in a row restart the CLI" {
+    let f = Feed {}
+    f.started(SEC)
+    let good = "{\"schema\":1,\"time_ms\":1000,\"machines\":[{\"name\":\"bear\"}]}"
+    assert f.line(good, 2 * SEC) == .None
+    assert f.line("{\"schema\":1,\"time", 3 * SEC) == .None
+    assert f.snap is .Some(_)
+    assert f.line(good, 4 * SEC) == .None
+    assert f.line("x", 5 * SEC) == .None
+    assert f.line("y", 6 * SEC) == .None
+    assert f.line("z", 7 * SEC) == .Some(.Garbled)
+    assert f.line("{\"schema\":7}", 7 * SEC) == .Some(.Newer)
+}
+
+test "pauses between starts grow and are forgotten after a good snapshot" {
+    assert [retry_pause_ms(i) for i in 1..=7u64] == [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]
+    let f = Feed {}
+    assert f.is_due(0)
+    f.failed(10 * SEC, .Missing)
+    assert !f.is_due(10 * SEC) && f.is_due(11 * SEC)
+    f.failed(11 * SEC, .Silent)
+    assert !f.is_due(12 * SEC) && f.is_due(13 * SEC)
+    f.started(13 * SEC)
+    assert !f.is_due(100 * SEC)
+    f.accept(snap_of(1000, []), 14 * SEC)
+    f.failed(20 * SEC, .Silent)
+    assert f.is_due(21 * SEC)
+}
+
+test "a CLI that hangs is noticed before and after its first line" {
+    let f = Feed {}
+    assert !f.is_silent(100 * SEC, 2000)
+    f.accept(snap_of(1000, []), 5 * SEC)
+    f.started(10 * SEC)
+    assert !f.is_silent(21 * SEC, 2000)
+    assert f.is_silent(23 * SEC, 2000)
+    let _ = f.line("{\"schema\":1,\"time_ms\":1000}", 23 * SEC)
+    assert !f.is_silent(34 * SEC, 2000)
+    assert f.is_silent(36 * SEC, 2000)
+}
+
+test "the very first line may take its time, and the wait is counted over restarts" {
+    let f = Feed {}
+    assert f.waited_ms(9 * SEC) == 0
+    f.started(10 * SEC)
+    assert !f.is_silent(129 * SEC, 2000) && f.is_silent(131 * SEC, 2000) && f.waited_ms(25 * SEC) == 15_000
+    f.failed(131 * SEC, .Silent)
+    f.started(132 * SEC)
+    assert f.waited_ms(140 * SEC) == 130_000
+    // It has died instead: that is another trouble.
+    f.failed(141 * SEC, .Ended { code: "Код 1", note: "" })
+    assert f.waited_ms(150 * SEC) == 0
+    f.started(150 * SEC)
+    assert f.line("{\"schema\":1,\"time_ms\":1000}", 165 * SEC) is .None && f.waited_ms(200 * SEC) == 0
+    f.failed(200 * SEC, .Silent)
+    f.started(201 * SEC)
+    assert f.waited_ms(260 * SEC) == 0
+}
+
+test "machines that come and go under ever new names are not all remembered" {
+    let f = Feed {}
+    for i in 0..200u64 {
+        let s = Snapshot { time_ms: NOW }
+        s.machines.push(Machine { name: "mac$i", kind: "launcher", state: "online" })
+        if i == 150 { s.machines.push(Machine { name: "bear", kind: "server", state: "online" }) }
+        f.accept(move s, 10 * SEC)
+    }
+    assert f.gone.len() == GONE_MAX + 1
+    // A lost server is remembered however many macs are.
+    assert f.gone[GONE_MAX].name == "bear"
+}

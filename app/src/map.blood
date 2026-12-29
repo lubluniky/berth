@@ -1,0 +1,392 @@
+/// The map as geometry: how large a machine is, where it stands, how wires run, what is under the
+/// pointer and what is kept between two starts. Everything is in map points, which are screen
+/// points at 100 %. One scale for every machine: a square is a core, a cell is 1 GB of memory.
+namespace berthapp
+
+@derive(Copy, Eq)
+pub enum NodeKind {
+    Mac
+    Server
+    Spare
+    /// Machines in a cloud that can be had when needed. Nothing is known about them here.
+    Cloud
+    /// A rented machine with GPUs, while it lives.
+    Gpu
+}
+
+/// Where a node stands: its top left corner.
+@derive(std.Json, Eq)
+pub struct Place {
+    pub key: str
+    pub x: f64
+    pub y: f64
+}
+
+/// The map point in the top left corner of the view, and the scale.
+@derive(Copy, Eq)
+pub struct Cam { pub x: f32, pub y: f32, pub z: f32 }
+
+/// A node for the layout: what it is, how large, and what it is called between starts.
+@derive(Eq)
+pub struct Spec { pub key: str, pub kind: NodeKind, pub w: f32, pub h: f32 }
+
+pub const BOAT_KEY: str = "boat"
+pub const RUNPOD_KEY: str = "runpod"
+/// The node for the macs that have no node of their own.
+pub const REST_KEY: str = "rest"
+/// Moved nodes stand on this grid.
+pub const GRID: f32 = 10.0
+pub const ZOOM_MIN: f32 = 0.3
+pub const ZOOM_MAX: f32 = 2.5
+/// The map never opens smaller than this, so its texts can be read. What doesn't fit is moved to.
+pub const FIT_MIN: f32 = 0.6
+/// Farther than this from the origin nothing can stand.
+pub const FAR: f32 = 20_000.0
+/// So many places are kept, under keys no longer than this. Written down they take less than
+/// `KEPT_BYTES` even when every byte of every key is escaped, so what is written is always read.
+pub const KEPT_MAX: u64 = 200
+pub const KEY_BYTES: u64 = 160
+pub const KEPT_BYTES: u64 = 262_144
+/// Of them, macs that `berth` doesn't list: their names are whatever a server says.
+pub const KEPT_CLIENTS: u64 = 40
+
+// A machine
+
+/// The side of the square of a core, and from one to the next.
+pub const CORE: f32 = 31.0
+pub const CORE_STEP: f32 = 35.0
+pub const GIG: f32 = 10.0
+pub const GIG_STEP: f32 = 12.0
+pub const CHIP_PAD: f32 = 16.0
+pub const CORES_Y: f32 = 40.0
+/// More of either than this isn't drawn; the numbers say the whole.
+pub const CORES_DRAWN: u64 = 256
+pub const GIGS_DRAWN: u64 = 1024
+pub const SMALL_H: f32 = 62.0
+
+/// Where the parts of a machine are, from its corner.
+@derive(Copy, Eq)
+pub struct Shape {
+    pub per: u64
+    pub gigs_per: u64
+    pub mem_y: f32
+    pub disk_y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn shape_of(cores: u64, gigs: u64) -> Shape {
+    let (c, g) = (if cores > CORES_DRAWN { CORES_DRAWN } else { cores }, if gigs > GIGS_DRAWN { GIGS_DRAWN } else { gigs })
+    let per: u64 = if c <= 12 { 6 } else if c <= 24 { 9 } else if c <= 48 { 12 } else { 16 }
+    let w = per.to_f32() * CORE_STEP - (CORE_STEP - CORE) + 2.0 * CHIP_PAD
+    let gigs_per = ((w - 2.0 * CHIP_PAD + (GIG_STEP - GIG)) / GIG_STEP).to_u64()
+    let mem_y = CORES_Y + rows_of(c, per).to_f32() * CORE_STEP + 20.0
+    let disk_y = mem_y + rows_of(g, gigs_per).to_f32() * GIG_STEP + 20.0
+    Shape { per, gigs_per, mem_y, disk_y, w, h: disk_y + 22.0 }
+}
+
+priv fn rows_of(n: u64, per: u64) -> u64 { if n == 0 { 1 } else { (n + per - 1) / per } }
+
+/// The corner of square or cell `i`, `per` in a row.
+pub fn cell_at(i: u64, per: u64, step: f32, y: f32) -> ui.canvas.Pt {
+    pt(CHIP_PAD + (i % per).to_f32() * step, y + (i / per).to_f32() * step)
+}
+
+/// The square under a point of the machine.
+pub fn cell_under(x: f32, y: f32, n: u64, per: u64, step: f32, from_y: f32) -> Option<u64> {
+    let (dx, dy) = (x - CHIP_PAD, y - from_y)
+    if dx < 0.0 || dy < 0.0 { return .None }
+    let c = (dx / step).to_u64()
+    let i = (dy / step).to_u64() * per + c
+    if c < per && i < n { .Some(i) } else { .None }
+}
+
+// Places
+
+priv const GAP: f32 = 24.0
+/// Room for the words over a server.
+priv const CAPTION_H: f32 = 34.0
+/// Between the macs and the servers run the wires with their names.
+priv const WIRES_W: f32 = 208.0
+priv const SPARES_W: f32 = 97.0
+priv const CLOUDS_DY: f32 = 56.0
+/// The node of a rented machine is as wide as a server: a cell for every card, one for every GB of
+/// its memory, and three lines about the money.
+pub const GPU_W: f32 = 343.0
+pub const VIDEO_Y: f32 = 74.0
+pub const VIDEO_PER: u64 = 8
+
+pub fn gpu_shape(cards: u64, gigs: u64) -> Shape {
+    let gigs_per = ((GPU_W - 2.0 * CHIP_PAD + (GIG_STEP - GIG)) / GIG_STEP).to_u64()
+    let mem_y = VIDEO_Y + rows_of(cards, VIDEO_PER).to_f32() * CORE_STEP + 20.0
+    // `disk_y` is the line over the money.
+    let disk_y = mem_y + (if gigs == 0 { 0u64 } else { rows_of(gigs, gigs_per) }).to_f32() * GIG_STEP + 8.0
+    Shape { per: VIDEO_PER, gigs_per, mem_y, disk_y, w: GPU_W, h: disk_y + 66.0 }
+}
+priv const MAC_W: f32 = 238.0
+/// Around the whole map.
+priv const MARGIN: f32 = 26.0
+priv const FOOT: f32 = 30.0
+/// How much of the map always stays in view.
+priv const HOLD: f32 = 90.0
+
+pub fn machine_key(name: str) -> str { "m:$name" }
+pub fn client_key(name: str) -> str { "c:$name" }
+pub fn gpu_key(id: str) -> str { "g:$id" }
+pub fn is_gpu_key(key: str) -> bool { key.starts_with("g:") }
+pub fn is_client_key(key: str) -> bool { key.starts_with("c:") }
+
+pub fn snap(x: f32) -> f32 { std.f32.round(x / GRID) * GRID }
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn box_at(n: Spec, at: ui.canvas.Pt) -> ui.Rect { ui.Rect.new(at.x, at.y, n.w, n.h) }
+
+/// A place for every node of a map nobody has touched: macs on the left, servers in the middle
+/// with the clouds and what is rented there under them, the spare machines on the right.
+pub fn tidy(nodes: Vec<Spec>) -> Vec<ui.canvas.Pt> {
+    let (mac_w, server_w): (f32, f32) = (MAC_W, 343.0)
+    let servers: u64 = 0
+    for n in nodes {
+        if n.kind == NodeKind.Mac { mac_w = std.f32.max(mac_w, n.w) }
+        if n.kind == NodeKind.Server { server_w = if servers == 0 { n.w } else { std.f32.max(server_w, n.w) }; servers += 1 }
+    }
+    let (server_x, mac_y, spare_y, server_y): (f32, f32, f32, f32) = (mac_w + WIRES_W, 0.0, 0.0, CAPTION_H)
+    let out: Vec<ui.canvas.Pt> = []
+    for n in nodes {
+        match n.kind {
+            .Mac => { out.push(pt(0.0, mac_y)); mac_y += n.h + GAP }
+            .Server => { out.push(pt(server_x, server_y)); server_y += n.h + GAP + CAPTION_H }
+            .Spare => { out.push(pt(server_x + server_w + SPARES_W, spare_y)); spare_y += n.h + GAP }
+            .Cloud | .Gpu => out.push(pt(0.0, 0.0))
+        }
+    }
+    // Under the last server, or where it would be.
+    let y = if servers == 0 { CAPTION_H } else { server_y - GAP - CAPTION_H + CLOUDS_DY }
+    let x = server_x
+    for i in 0..nodes.len() {
+        if nodes[i].kind == NodeKind.Cloud { out[i] = pt(x, y); x += nodes[i].w + 16.0 }
+    }
+    let below = if x > server_x { y + SMALL_H + GAP } else { y }
+    for i in 0..nodes.len() {
+        if nodes[i].kind == NodeKind.Gpu { out[i] = pt(server_x, below); below += nodes[i].h + GAP }
+    }
+    out
+}
+
+pub fn find_place(places: Vec<Place>, key: str) -> Option<ui.canvas.Pt> {
+    for p in places { if p.key == key { return .Some(pt(p.x.to_f32(), p.y.to_f32())) } }
+    .None
+}
+
+/// Where every node stands. An empty `places` is an untouched map. Otherwise the owner's places
+/// are kept, and a node without one gets a free spot near its kind.
+pub fn arrange(nodes: Vec<Spec>, places: Vec<Place>) -> Vec<ui.canvas.Pt> {
+    let neat = tidy(nodes)
+    if places.is_empty() { return neat }
+    let taken: Vec<ui.Rect> = []
+    let out: Vec<ui.canvas.Pt> = []
+    let known: Vec<bool> = []
+    for i in 0..nodes.len() {
+        let p = find_place(places, nodes[i].key)
+        known.push(p is .Some(_))
+        let at = p ?? neat[i]
+        out.push(at)
+        if known[i] { taken.push(box_at(nodes[i], at)) }
+    }
+    for i in 0..nodes.len() {
+        if known[i] { continue }
+        // The top left node of the same kind shows where that kind stands now.
+        let home = neat[i]
+        // A rented machine comes where the owner has put the cloud it is from.
+        if nodes[i].kind == NodeKind.Gpu { home = find_place(places, RUNPOD_KEY) ?? home }
+        let first = true
+        for k in 0..nodes.len() {
+            if !known[k] || nodes[k].kind != nodes[i].kind { continue }
+            home = if first { out[k] } else { pt(std.f32.min(home.x, out[k].x), std.f32.min(home.y, out[k].y)) }
+            first = false
+        }
+        out[i] = free_spot(nodes[i], home, taken)
+        taken.push(box_at(nodes[i], out[i]))
+    }
+    out
+}
+
+/// The nearest spot at or below `home`, or one column to the right, that touches nothing.
+priv fn free_spot(n: Spec, home: ui.canvas.Pt, taken: Vec<ui.Rect>) -> ui.canvas.Pt {
+    let low = home.y
+    for r in taken { if r.y + r.h > low { low = r.y + r.h } }
+    let y = home.y
+    while y <= low {
+        for c in 0..2u64 {
+            let at = pt(home.x + c.to_f32() * (n.w + GAP), y)
+            if is_free(box_at(n, at), taken) { return at }
+        }
+        y += GRID
+    }
+    pt(home.x, snap(low + GAP))
+}
+
+priv fn is_free(r: ui.Rect, taken: Vec<ui.Rect>) -> bool {
+    for t in taken { if overlap(r, t, 14.0) { return false } }
+    true
+}
+
+/// Whether two boxes come closer than `slack`.
+pub fn overlap(a: ui.Rect, b: ui.Rect, slack: f32) -> bool {
+    a.x < b.x + b.w + slack && b.x < a.x + a.w + slack && a.y < b.y + b.h + slack && b.y < a.y + a.h + slack
+}
+
+// The view
+
+/// The box around all nodes.
+pub fn bounds_of(rects: Vec<ui.Rect>) -> ui.Rect {
+    if rects.is_empty() { return ui.Rect.zero() }
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (1.0e9, 1.0e9, -1.0e9, -1.0e9)
+    for r in rects {
+        x0 = std.f32.min(x0, r.x)
+        y0 = std.f32.min(y0, r.y)
+        x1 = std.f32.max(x1, r.x + r.w)
+        y1 = std.f32.max(y1, r.y + r.h)
+    }
+    ui.Rect.new(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// The view that shows the whole map in `w` by `h`: at most at 100 %, and never too small to read.
+pub fn fit(b: ui.Rect, w: f32, h: f32) -> Cam {
+    let (room_w, room_h) = (w - 2.0 * MARGIN, h - MARGIN - FOOT)
+    let z: f32 = 1.0
+    if b.w > 0.0 && room_w / b.w < z { z = room_w / b.w }
+    if b.h > 0.0 && room_h / b.h < z { z = room_h / b.h }
+    if !(z > FIT_MIN) { z = FIT_MIN }
+    // What doesn't fit starts at the left and at the top.
+    let left = std.f32.max(MARGIN, (w - b.w * z) * 0.5)
+    let top = std.f32.max(MARGIN, MARGIN + (room_h - b.h * z) * 0.5)
+    Cam { x: b.x - left / z, y: b.y - top / z, z }
+}
+
+/// `c` scaled by `by` around the screen point `x`, `y`.
+pub fn Cam.zoomed(c: Cam, by: f32, x: f32, y: f32) -> Cam {
+    if !std.f32.is_finite(by) || !(by > 0.0) { return c }
+    let z = std.f32.clamp(c.z * by, ZOOM_MIN, ZOOM_MAX)
+    Cam { x: c.x + x / c.z - x / z, y: c.y + y / c.z - y / z, z }
+}
+
+/// `c` with at least a corner of the map `b` in a view of `w` by `h`.
+pub fn Cam.held(c: Cam, b: ui.Rect, w: f32, h: f32) -> Cam {
+    let k = HOLD / c.z
+    Cam { x: keep(c.x, b.x - w / c.z + k, b.x + b.w - k), y: keep(c.y, b.y - h / c.z + k, b.y + b.h - k), z: c.z }
+}
+
+priv fn keep(x: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(x) || lo > hi { return (lo + hi) * 0.5 }
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn Cam.to_map(c: Cam, x: f32, y: f32) -> ui.canvas.Pt { pt(c.x + x / c.z, c.y + y / c.z) }
+pub fn Cam.to_view(c: Cam, p: ui.canvas.Pt) -> ui.canvas.Pt { pt((p.x - c.x) * c.z, (p.y - c.y) * c.z) }
+
+// Wires
+
+/// What a wire is about.
+@derive(Copy, Eq)
+pub enum WireKind {
+    /// A job runs over it.
+    Work
+    Wait
+    Idle
+    Lost
+}
+
+/// How far wires start below the corner of a node, from the first on.
+priv const PIN_MAC: f32 = 60.0
+priv const PIN_SERVER: f32 = 56.0
+priv const PIN_STEP: f32 = 30.0
+/// Names on wires need so much.
+pub const TAG_STEP: f32 = 18.0
+
+/// Where wire `i` of `n` leaves or enters a side `h` high that starts at `first`; the last 26
+/// points stay free.
+pub fn pin_y(first: f32, h: f32, i: u64, n: u64) -> f32 {
+    let step = if n > 1 { std.f32.min(PIN_STEP, (h - first - 26.0) / (n - 1).to_f32()) } else { PIN_STEP }
+    first + i.to_f32() * std.f32.max(step, 0.0)
+}
+
+pub fn mac_pin(h: f32, i: u64, n: u64) -> f32 { pin_y(if h < 100.0 { 20.0 } else { PIN_MAC }, h, i, n) }
+pub fn server_pin(h: f32, i: u64, n: u64) -> f32 { pin_y(PIN_SERVER, h, i, n) }
+
+/// So many wires find room for their names on the side of a server.
+pub fn wires_max(h: f32) -> u64 {
+    let n = ((h - PIN_SERVER - 26.0 - TAG_STEP) / TAG_STEP).to_u64() + 1
+    if h < 100.0 || n < 3 { 3 } else { n }
+}
+
+/// From `a` right to `x`, along it, and right to `b`.
+pub fn bent(a: ui.canvas.Pt, b: ui.canvas.Pt, x: f32) -> Vec<ui.canvas.Pt> {
+    if (a.y - b.y).abs() < 0.5 { return [a, b] }
+    [a, pt(x, a.y), pt(x, b.y), b]
+}
+
+/// From `a` over the servers: up at `x`, along `y`, down at `x2` and to `b`.
+pub fn over_servers(a: ui.canvas.Pt, b: ui.canvas.Pt, x: f32, y: f32, x2: f32) -> Vec<ui.canvas.Pt> {
+    [a, pt(x, a.y), pt(x, y), pt(x2, y), pt(x2, b.y), b]
+}
+
+/// The corners cut off, `r` points from each.
+pub fn chamfered(ps: Vec<ui.canvas.Pt>, r: f32) -> Vec<ui.canvas.Pt> {
+    let out: Vec<ui.canvas.Pt> = []
+    for i in 0..ps.len() {
+        if i == 0 || i + 1 == ps.len() { out.push(ps[i]); continue }
+        out.push(toward(ps[i], ps[i - 1], r))
+        out.push(toward(ps[i], ps[i + 1], r))
+    }
+    out
+}
+
+/// `r` points from `a` in the direction of `b`, never over the middle.
+priv fn toward(a: ui.canvas.Pt, b: ui.canvas.Pt, r: f32) -> ui.canvas.Pt {
+    let d = ui.canvas.Pt.dist(a, b)
+    if !(d > 0.0) { return a }
+    let t = std.f32.min(r / d, 0.5)
+    pt(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+/// How far `p` is from the wire.
+pub fn wire_distance(ps: Vec<ui.canvas.Pt>, p: ui.canvas.Pt) -> f32 {
+    let best: f32 = 1.0e9
+    for i in 1..ps.len() { best = std.f32.min(best, line_distance(ps[i - 1], ps[i], p)) }
+    best
+}
+
+priv fn line_distance(a: ui.canvas.Pt, b: ui.canvas.Pt, p: ui.canvas.Pt) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let len2 = dx * dx + dy * dy
+    let t = if len2 > 0.0 { ui.clamp01(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2) } else { 0.0 }
+    ui.canvas.Pt.dist(p, pt(a.x + dx * t, a.y + dy * t))
+}
+
+// Between two starts
+
+@derive(std.Json)
+priv struct Kept { v: u64 = 1, places: Vec<Place> = [] }
+
+/// Grows when machines get another size on the map.
+priv const KEPT_V: u64 = 3
+
+pub fn write_places(places: Vec<Place>) -> str { std.json.encode(Kept { v: KEPT_V, places: places.clone() }) }
+
+/// Reads what `write_places` wrote. A foreign or damaged text is an untouched map, and a place
+/// that can't be is dropped: names come from other machines, and anyone can edit the settings.
+pub fn read_places(text: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    if text.is_empty() || text.len() > KEPT_BYTES { return out }
+    let k = try { std.json.decode<Kept>(text)? } catch { std.json.Bad { .. } => return out }
+    // Places from another drawing of the map mean nothing on this one.
+    if k.v != KEPT_V { return out }
+    for p in k.places {
+        let sane = p.x >= -FAR.to_f64() && p.x <= FAR.to_f64() && p.y >= -FAR.to_f64() && p.y <= FAR.to_f64()
+        if !sane || p.key.is_empty() || p.key.len() > KEY_BYTES || out.len() >= KEPT_MAX { continue }
+        if find_place(out, p.key) is .None { out.push(p.clone()) }
+    }
+    out
+}

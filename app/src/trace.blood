@@ -1,0 +1,439 @@
+/// The overview as a record: which job had which cores when, and where all that stands. Geometry
+/// and words, no colors. The load itself lies in `Tracks` and is cut into pieces for drawing here.
+namespace berthapp
+
+/// Left of the lanes: the names of the machines.
+pub const GUT: f32 = 206.0
+pub const GUT_RIGHT: f32 = 14.0
+/// The line with the times over the lanes.
+pub const AXIS_H: f32 = 24.0
+pub const LANE_H: f32 = 13.0
+pub const STRIP_H: f32 = 35.75
+/// Under the lanes of a server.
+pub const BLOCK_GAP: f32 = 9.0
+/// The first line of words beside the lanes, and from one to the next.
+pub const FACT_Y: f32 = 39.5
+pub const FACT_STEP: f32 = 17.0
+/// How much of the picture lies after now: there stand the reservations.
+priv const AHEAD: f32 = 0.085
+priv const TASKS_MAX: u64 = 300
+priv const STRAYS_MAX: u64 = 12
+
+pub const MIN_MS: i64 = 60_000
+
+@derive(Copy, Eq)
+pub enum Zoom { Ten, Half, Hour }
+
+/// Minutes back from now.
+pub fn Zoom.minutes(z: Zoom) -> i64 { match z { .Ten => 10, .Half => 32, .Hour => 62 } }
+
+/// A job on its cores, running or over.
+@derive(Eq)
+pub struct Task {
+    pub id: str
+    /// The id without the name of its machine.
+    pub name: str
+    pub project: str
+    pub who: str
+    pub machine: str
+    pub hue: u64
+    pub cpus: Vec<u64>
+    pub cpu: f64
+    pub from: i64
+    pub to: i64
+    pub live: bool
+    /// Until when its cores are kept, for a running one.
+    pub until: i64
+    /// An earlier command of a box that is still there: the box itself is drawn, so this one only
+    /// answers for its own time.
+    pub echo: bool
+    pub bad: bool
+    /// How long it took, or how it ended.
+    pub end: str
+    /// The lane under the cores, for one whose cores nobody has told.
+    pub row: u64
+}
+
+/// A machine with a lane for every core.
+@derive(Eq)
+pub struct Block {
+    pub id: str
+    pub name: str
+    pub role: str
+    /// What is wrong with it, instead of the role.
+    pub trouble: str
+    /// Lanes of cores: none when neither the jobs nor the record know any.
+    pub cores: u64
+    /// Lanes under them for jobs whose cores nobody has told.
+    pub strays: u64
+    pub facts: Vec<Fact>
+    pub boot_ms: i64
+    /// In `Trace.tasks`.
+    pub tasks: Vec<u64>
+}
+
+/// A machine in one line.
+@derive(Eq)
+pub struct Strip {
+    pub id: str
+    pub name: str
+    pub role: str
+    pub trouble: str
+    pub cpu: Fact
+    pub mem: Fact
+    pub boot_ms: i64
+    pub tasks: Vec<u64>
+}
+
+@derive(Eq)
+pub struct Trace {
+    pub lang: Lang
+    pub now: i64
+    pub zoom: Zoom
+    pub blocks: Vec<Block>
+    pub strips: Vec<Strip>
+    pub tasks: Vec<Task>
+    pub picked: str
+    /// The version of the record it is drawn with.
+    pub rev: u64
+    pub hover: Option<Aim>
+}
+
+/// Where the pointer is over the lanes, from the top left corner of the scrolled content.
+@derive(Copy, Eq)
+pub struct Aim { pub x: f32, pub y: f32 }
+
+pub fn Block.lanes(b: Block) -> u64 { b.cores + b.strays }
+/// The words beside the lanes need their room, however few cores there are.
+pub fn Block.height(b: Block) -> f32 { std.f32.max(b.lanes().to_f32() * LANE_H, FACT_Y - 10.0 + FACT_STEP * b.facts.len().to_f32()) + BLOCK_GAP }
+
+/// Everything under the axis.
+pub fn Trace.height(t: Trace) -> f32 {
+    let h: f32 = 0.0
+    for b in t.blocks { h += b.height() }
+    h + t.strips.len().to_f32() * STRIP_H
+}
+
+/// Time on a line `w` wide.
+@derive(Copy)
+pub struct Scale { pub t0: i64, pub t1: i64, pub w: f32 }
+
+pub fn Trace.scale(t: Trace, w: f32) -> Scale {
+    let span = t.zoom.minutes() * MIN_MS
+    Scale { t0: t.now - span, t1: t.now + (span.to_f32() * AHEAD).to_i64(), w }
+}
+
+pub fn Scale.x(s: Scale, ms: i64) -> f32 { (ms - s.t0).to_f32() / (s.t1 - s.t0).to_f32() * s.w }
+pub fn Scale.time(s: Scale, x: f32) -> i64 { s.t0 + (x / s.w * (s.t1 - s.t0).to_f32()).to_i64() }
+
+/// Steps of the record that share `px` points at least.
+pub fn Scale.bin(s: Scale, px: f32) -> i64 {
+    let per = STEP_MS.to_f32() / (s.t1 - s.t0).to_f32() * s.w
+    if !(per > 0.0) { return 1 }
+    let n = std.f32.ceil(px / per - 0.01).to_i64()
+    if n < 1 { 1 } else { n }
+}
+
+/// A piece of a lane where the load doesn't change: steps `from..to`.
+@derive(Copy, Eq, Show)
+pub struct Piece {
+    pub from: i64
+    pub to: i64
+    /// 1 to 10 tenths of the core.
+    pub level: u8
+    /// The job it belongs to, `NOBODY` for the machine itself.
+    pub task: u64
+}
+
+pub const NOBODY: u64 = 1_000_000
+
+/// Cuts the record of one core into pieces for drawing. `owners` are the jobs that had the core,
+/// as steps; equal neighbors become one piece, idle steps and holes none.
+pub fn pieces(r: Record, core: u64, owners: Vec<Owner>, from: i64, to: i64, bin: i64) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let step = if bin < 1 { 1i64 } else { bin }
+    // On a grid of its own, so a piece looks the same in the next snapshot.
+    let s = from - floor_rem(from, step)
+    while s < to {
+        let level = r.level(core, s, s + step)
+        if level != UNKNOWN && level > 0 {
+            let task = NOBODY
+            for o in owners { if o.from < s + step && s < o.to { task = o.task } }
+            let n = out.len()
+            if n > 0 && out[n - 1].to == s && out[n - 1].level == level && out[n - 1].task == task { out[n - 1].to = s + step }
+            else { out.push(Piece { from: s, to: s + step, level, task }) }
+        }
+        s += step
+    }
+    out
+}
+
+/// The load of a machine over steps `from..to`, in tenths of a core.
+@derive(Copy, Eq, Show)
+pub struct Stair { pub from: i64, pub to: i64, pub load: i32 }
+
+/// The record of a whole machine as stairs of `bin` steps; equal neighbors are one.
+pub fn steps_of(r: Record, from: i64, to: i64, bin: i64) -> Vec<Stair> {
+    let out: Vec<Stair> = []
+    let step = if bin < 1 { 1i64 } else { bin }
+    let s = from - floor_rem(from, step)
+    while s < to {
+        let load = r.load(s, s + step)
+        if load != NO_LOAD {
+            let n = out.len()
+            if n > 0 && out[n - 1].to == s && out[n - 1].load == load { out[n - 1].to = s + step } else { out.push(Stair { from: s, to: s + step, load }) }
+        }
+        s += step
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub struct Owner { pub task: u64, pub from: i64, pub to: i64 }
+
+/// The jobs of `b` that had `core`.
+pub fn Trace.owners(t: Trace, b: Block, core: u64) -> Vec<Owner> {
+    let out: Vec<Owner> = []
+    for i in b.tasks {
+        let k: view Task = t.tasks[i]
+        if k.cpus.contains(core) { out.push(Owner { task: i, from: step_of(k.from), to: step_of(k.to) + 1 }) }
+    }
+    out
+}
+
+/// The lanes of a job: its cores, or the stray one.
+pub fn Block.runs_of(b: Block, k: Task) -> Vec<Run> {
+    if k.cpus.is_empty() { return [Run { lo: b.cores + k.row, hi: b.cores + k.row }] }
+    runs(k.cpus)
+}
+
+/// The step between two times on the axis, in minutes.
+pub fn grid_minutes(z: Zoom) -> i64 { match z { .Ten => 1, .Half => 5, .Hour => 10 } }
+
+// Under the pointer
+
+@derive(Copy, Eq, Show)
+pub enum Under {
+    Nothing
+    Lane { block: u64, core: u64 }
+    /// Below the lanes of a block, where only its words reach.
+    Side { block: u64 }
+    Strip { ix: u64 }
+}
+
+pub fn Trace.under(t: Trace, y: f32) -> Under {
+    let top: f32 = 0.0
+    for i in 0..t.blocks.len() {
+        let h = t.blocks[i].height()
+        if y >= top && y < top + h {
+            let lane = ((y - top) / LANE_H).to_u64()
+            return if lane < t.blocks[i].lanes() { .Lane { block: i, core: lane } } else { .Side(i) }
+        }
+        top += h
+    }
+    if y < top { return .Nothing }
+    let ix = ((y - top) / STRIP_H).to_u64()
+    if ix < t.strips.len() { .Strip(ix) } else { .Nothing }
+}
+
+/// The job at a point of the lanes `w` wide: `x` from their left edge, `y` in the scrolled content.
+pub fn Trace.task_at(t: Trace, x: f32, y: f32, w: f32) -> Option<u64> {
+    if x < 0.0 || x > w { return .None }
+    let s = t.scale(w)
+    let found: Option<u64> = .None
+    match t.under(y) {
+        .Lane { block, core } => {
+            let b: view Block = t.blocks[block]
+            for i in b.tasks {
+                let k: view Task = t.tasks[i]
+                let mine = if core >= b.cores { k.cpus.is_empty() && k.row == core - b.cores } else { k.cpus.contains(core) }
+                // A short one is hard to hit.
+                if mine && x >= s.x(k.from) - 2.0 && x <= std.f32.max(s.x(k.from) + 3.0, s.x(k.to)) + 1.0 { found = .Some(i) }
+            }
+        }
+        .Strip(ix) => for i in t.strips[ix].tasks {
+            let k: view Task = t.tasks[i]
+            if x >= s.x(k.from) - 2.0 && x <= std.f32.max(s.x(k.from) + 3.0, s.x(k.to)) + 1.0 { found = .Some(i) }
+        }
+        _ => {}
+    }
+    found
+}
+
+// From a snapshot
+
+/// `bear-7f3k2m` on machine `bear` is `7f3k2m`.
+pub fn short_id(id: str, machine: str) -> str {
+    let tail = std.text.strip_prefix(id, "$machine-") ?? id
+    clean(if tail.is_empty() { id } else { tail }, 24)
+}
+
+pub fn two(x: i64) -> str { if x < 10 { "0$x" } else { "$x" } }
+
+/// The time of day on this mac. `zone_s` is how far it is from UTC.
+pub fn clock(ms: i64, zone_s: i64, seconds: bool) -> str {
+    let s = floor_rem(ms / 1000 + zone_s, 86_400)
+    let hm = "${two(s / 3600)}:${two(s / 60 % 60)}"
+    if seconds { "$hm:${two(s % 60)}" } else { hm }
+}
+
+/// Every job that can be seen in the last hour, in the order of drawing: the running ones last.
+pub fn tasks_of(a: App, s: Snapshot) -> Vec<Task> {
+    let out: Vec<Task> = []
+    let oldest = s.time_ms - Zoom.Hour.minutes() * MIN_MS
+    // The newest come first in the history: when there are too many, the oldest are left out.
+    let some: Vec<u64> = []
+    for i in 0..s.history.len() {
+        let p: view Past = s.history[i]
+        if p.finished_ms < oldest || p.started_ms <= 0 || p.finished_ms < p.started_ms { continue }
+        some.push(i)
+        if some.len() >= TASKS_MAX { break }
+    }
+    let n = some.len()
+    while n > 0 {
+        n -= 1
+        let p: view Past = s.history[some[n]]
+        let bad = is_failure(p.result)
+        let end = if p.result == "ok" { a.lang.lasted(p.finished_ms - p.started_ms) } else { ended(a.lang, p) }
+        let live = false
+        for j in s.jobs { if j.id == p.id { live = true; break } }
+        out.push(Task {
+            id: p.id.clone(), name: short_id(p.id, p.machine), project: project_name(p.project), who: clean(p.agent, 32), machine: p.machine.clone()
+            hue: a.hue_of(p.project), cpus: read_cpus(p.cpus), cpu: p.cpu, from: p.started_ms, to: if p.finished_ms < s.time_ms { p.finished_ms } else { s.time_ms }
+            live: false, until: 0, echo: live, bad, end, row: 0
+        })
+    }
+    for j in s.jobs {
+        if out.len() > 2 * TASKS_MAX { break }
+        let known = known_until(j, s)
+        let from = if j.created_ms > 0 { j.created_ms } else { j.started_ms }
+        if from <= 0 || from > s.time_ms { continue }
+        out.push(Task {
+            id: j.id.clone(), name: short_id(j.id, j.machine), project: project_name(j.project), who: clean(j.agent, 32), machine: j.machine.clone()
+            hue: a.hue_of(j.project), cpus: read_cpus(j.cpus), cpu: j.cpu, from, to: known
+            live: known == s.time_ms, until: j.expires_ms, echo: false, bad: !j.error.is_empty()
+            end: if !j.error.is_empty() { a.lang.error() } else if j.started_ms > 0 { a.lang.lasted(known - j.started_ms) } else if j.state == "idle" { a.lang.holds() } else { a.lang.starting() }
+            row: 0
+        })
+    }
+    out
+}
+
+/// Lays the jobs of `machine` whose cores are unknown side by side in rows, so none hides another.
+/// Answers how many rows that takes.
+pub fn lay_strays(mut tasks: Vec<Task>, machine: str) -> u64 {
+    // Until when each row is taken.
+    let ends: Vec<i64> = []
+    let order: Vec<u64> = []
+    for i in 0..tasks.len() {
+        if tasks[i].machine != machine || !tasks[i].cpus.is_empty() { continue }
+        let at = order.len()
+        while at > 0 && tasks[order[at - 1]].from > tasks[i].from { at -= 1 }
+        let _ = try order.insert(at, i)
+    }
+    for i in order {
+        let row: Option<u64> = .None
+        for r in 0..ends.len() { if ends[r] <= tasks[i].from { row = .Some(r); break } }
+        if row is .None && ends.len() < STRAYS_MAX { ends.push(0); row = .Some(ends.len() - 1) }
+        let r = row ?? STRAYS_MAX - 1
+        tasks[i].row = r
+        ends[r] = tasks[i].to
+    }
+    ends.len()
+}
+
+/// The CLI writes `-` for a job without a project.
+pub fn project_name(p: str) -> str { if p == "-" { "" } else { clean(p, 40) } }
+
+/// What a machine is, or that it rests: neither is a trouble.
+@derive(Copy, Eq)
+pub enum Role { Server, Spare, Watched, Mac, Away, Leaving }
+
+fn role_of(m: Machine) -> Role {
+    if m.state == "draining" { return .Leaving }
+    if group_of(m) == Group.Macs { return if m.state == "offline" && m.error_code != "silent" { .Away } else { .Mac } }
+    if is_watched(m) { return .Watched }
+    if is_spare(m) { .Spare } else { .Server }
+}
+
+/// What is wrong with a machine, in a word or two.
+fn ailment(l: Lang, m: Machine, s: Snapshot, zone_s: i64) -> str {
+    match m.state {
+        "offline" => if group_of(m) == Group.Macs { if m.error_code == "silent" { silent_words(l, m, s, zone_s) } else { "" } } else if m.error_code == "denied" { l.no_access() } else { l.no_link() }
+        "draining" => ""
+        "pressured" => l.overloaded()
+        _ => if is_quiet(m, s) { l.silent_for(l.span(s.time_ms - m.last_seen_ms)) } else { "" }
+    }
+}
+
+priv const DAY_MS: i64 = 86_400_000
+
+/// Since when a mac says nothing: the time, or how long when that was not today.
+fn silent_words(l: Lang, m: Machine, s: Snapshot, zone_s: i64) -> str {
+    if m.last_seen_ms <= 0 { return l.silent() }
+    if s.time_ms - m.last_seen_ms < DAY_MS { l.silent_since(clock(m.last_seen_ms, zone_s, false)) } else { l.silent_for(l.span(s.time_ms - m.last_seen_ms)) }
+}
+
+priv fn block_of(m: Machine, a: App, s: Snapshot, mut tasks: Vec<Task>) -> Block {
+    let strays = lay_strays(mut tasks, m.name)
+    let mine: Vec<u64> = []
+    let known = false
+    for i in 0..tasks.len() {
+        if tasks[i].machine != m.name { continue }
+        mine.push(i)
+        if !tasks[i].cpus.is_empty() { known = true }
+    }
+    let l = a.lang
+    let old = !knows_load(m)
+    let facts: Vec<Fact> = [
+        Fact { label: l.side_load(), text: if old { "?" } else { l.tenth(m.cpu_used) }, rest: l.out_of(l.num(m.cpu_total)) },
+        Fact { label: l.side_memory(), text: if old { "?" } else { l.tenth(m.mem_used_mb / 1024.0) }, rest: l.of_gb(whole_gb(m.mem_total_mb)) },
+        Fact { label: l.side_disk(), text: if old { "?" } else { l.num(m.disk_used_gb) }, rest: l.out_of(l.disk(m.disk_total_gb)) },
+    ]
+    if m.latency_ms > 0.0 { facts.push(Fact { label: l.side_ping(), text: "${(m.latency_ms + 0.5).to_u64()}", rest: l.ms() }) }
+    facts.push(Fact { label: "", text: "", rest: "" })
+    facts.push(Fact { label: l.side_booked(), text: l.num(m.cpu_reserved), rest: l.of_cores(m.cpu_limit) })
+    facts.push(Fact { label: "", text: whole_gb(m.mem_reserved_mb), rest: l.of_gb(whole_gb(m.mem_limit_mb)) })
+    if m.free is .Some(f) {
+        facts.push(Fact { label: l.side_free(), text: l.num(f.cpu), rest: l.core_word((f.cpu + 0.5).to_u64()) })
+        facts.push(Fact { label: "", text: whole_gb(f.mem_mb), rest: l.gb() })
+    }
+    if a.feed.tracks.find(m.name) is .Some(ix) { if !a.feed.tracks.all[ix].cores.is_empty() { known = true } }
+    if !known { facts.push(Fact { label: "", text: "", rest: l.cores_unrecorded() }) }
+    let n = if !known { 0u64 } else if m.cpu_total > 0.0 && m.cpu_total < 512.0 { (m.cpu_total + 0.5).to_u64() } else { 0u64 }
+    Block {
+        id: m.name.clone(), name: name_of(m, 24), role: l.role(role_of(m)), trouble: ailment(l, m, s, a.zone_s), cores: n, strays
+        facts: move facts, boot_ms: m.boot_ms, tasks: move mine
+    }
+}
+
+priv fn strip_of(l: Lang, m: Machine, s: Snapshot, tasks: Vec<Task>, zone_s: i64) -> Strip {
+    let mine: Vec<u64> = []
+    for i in 0..tasks.len() { if tasks[i].machine == m.name { mine.push(i) } }
+    let old = !knows_load(m)
+    Strip {
+        id: m.name.clone(), name: name_of(m, 24), role: l.role(role_of(m)), trouble: ailment(l, m, s, zone_s)
+        cpu: Fact { label: "", text: if old { "?" } else { l.tenth(m.cpu_used) }, rest: l.out_of(l.num(m.cpu_total)) }
+        mem: Fact { label: "", text: if old { "?" } else { l.tenth(m.mem_used_mb / 1024.0) }, rest: l.of_gb(whole_gb(m.mem_total_mb)) }
+        boot_ms: m.boot_ms, tasks: move mine
+    }
+}
+
+pub fn trace_of(a: App, s: Snapshot) -> Trace {
+    let tasks = tasks_of(a, s)
+    let blocks: Vec<Block> = []
+    let strips: Vec<Strip> = []
+    for g in a.feed.gone {
+        if strips.len() >= MACHINES_MAX { break }
+        let none = Fact { label: "", text: "", rest: "" }
+        strips.push(Strip { id: g.name.clone(), name: shown_name(g.name, g.label, 24), role: "", trouble: a.lang.gone(), cpu: none.clone(), mem: none, boot_ms: 0, tasks: [] })
+    }
+    for g in [Group.Servers, Group.Spares, Group.Macs] {
+        for m in s.machines {
+            if group_of(m) != g || blocks.len() + strips.len() >= MACHINES_MAX { continue }
+            if g == Group.Servers { blocks.push(block_of(m, a, s, mut tasks)) } else { strips.push(strip_of(a.lang, m, s, tasks, a.zone_s)) }
+        }
+    }
+    let picked = a.chosen()
+    Trace { lang: a.lang, now: s.time_ms, zoom: a.zoom, blocks: move blocks, strips: move strips, tasks: move tasks, picked, rev: a.feed.tracks.rev, hover: a.hover }
+}

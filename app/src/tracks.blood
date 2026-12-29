@@ -1,0 +1,266 @@
+/// The recorded load of the fleet: which core worked when. Pieces come with the snapshots in any
+/// order and may overlap; what `berth` doesn't record, the app adds from the snapshots themselves.
+/// Everything in a piece is somebody else's text, so sizes and times are checked here.
+namespace berthapp
+
+/// All records are kept in this step.
+pub const STEP_MS: i64 = 2000
+/// An hour and a little more, so a full hour is there when the oldest is thrown away.
+pub const KEPT_STEPS: u64 = 1900
+priv const SPARE_STEPS: u64 = 200
+priv const CORES_MAX: u64 = 512
+priv const RECORDS_MAX: u64 = 80
+/// Own samples closer than this are joined: the last value lasts until the next.
+priv const JOIN_STEPS: i64 = 20
+/// A core at a moment nobody has recorded.
+pub const UNKNOWN: u8 = 255
+pub const NO_LOAD: i32 = -1
+
+/// One machine. Sample `i` of every list is about the step that ended at `(first + i) * STEP_MS`.
+pub struct Record {
+    pub machine: str
+    pub first: i64
+    pub cores: Vec<Vec<u8>>
+    /// Tenths of a core.
+    pub total: Vec<i32>
+}
+
+pub struct Tracks {
+    pub all: Vec<Record> = []
+    /// Grows with every change.
+    pub rev: u64 = 0
+    /// The step at which the app began to look. Over that nothing is joined: before it nobody looked.
+    pub began: i64 = 0
+}
+
+/// The step that a moment belongs to: the one that ends at it or right after it.
+pub fn step_of(ms: i64) -> i64 { if ms <= 0 { 0 } else { (ms + STEP_MS - 1) / STEP_MS } }
+
+pub fn Tracks.find(t: Tracks, machine: str) -> Option<u64> {
+    for i in 0..t.all.len() { if t.all[i].machine == machine { return .Some(i) } }
+    .None
+}
+
+fn Tracks.open(mut t: Tracks, machine: str, first: i64) -> Option<u64> {
+    if t.find(machine) is .Some(i) { return .Some(i) }
+    if t.all.len() >= RECORDS_MAX || machine.is_empty() || machine.len() > 160 { return .None }
+    t.all.push(Record { machine: machine.clone(), first, cores: [], total: [] })
+    .Some(t.all.len() - 1)
+}
+
+/// Makes room for step `s`. False when it is too old.
+fn Record.reach(mut r: Record, s: i64) -> bool {
+    if r.total.is_empty() { r.first = s }
+    let end = r.first + r.total.len().to_i64()
+    if s >= end + KEPT_STEPS.to_i64() {
+        // Nothing that is there will be seen again.
+        r.first = s
+        r.total.clear()
+        for c in 0..r.cores.len() { r.cores[c].clear() }
+    } else if s < r.first {
+        let more = (r.first - s).to_u64()
+        if more + r.total.len() > KEPT_STEPS + SPARE_STEPS { return false }
+        let total: Vec<i32> = []
+        for _i in 0..more { total.push(NO_LOAD) }
+        for x in r.total { total.push(x) }
+        r.total = move total
+        for c in 0..r.cores.len() {
+            let one: Vec<u8> = []
+            for _i in 0..more { one.push(UNKNOWN) }
+            for x in r.cores[c] { one.push(x) }
+            r.cores[c] = move one
+        }
+        r.first = s
+        return true
+    }
+    while r.first + r.total.len().to_i64() <= s {
+        r.total.push(NO_LOAD)
+        for c in 0..r.cores.len() { r.cores[c].push(UNKNOWN) }
+    }
+    if r.total.len() > KEPT_STEPS + SPARE_STEPS {
+        let n = r.total.len() - KEPT_STEPS
+        r.total.drop_front(n)
+        for c in 0..r.cores.len() { r.cores[c].drop_front(n) }
+        r.first += n.to_i64()
+    }
+    s >= r.first
+}
+
+priv fn level_of(c: u8) -> u8 { if c >= 'a' && c <= 'k' { c - 'a' } else { UNKNOWN } }
+
+/// Takes one piece. `now_ms` is the time of its snapshot: nothing can be recorded later than that.
+priv fn Tracks.take(mut t: Tracks, p: Track, now_ms: i64) {
+    if p.step_ms < 200 || p.step_ms > 600_000 || p.from_ms <= 0 { return }
+    let n: u64 = 0
+    if p.total is .Some(xs) { n = xs.len() }
+    if p.cores is .Some(cs) { for c in cs { if c.len() > n { n = c.len() } } }
+    if n == 0 || n > 100_000 { return }
+    let last_ok = step_of(now_ms) + 5
+    let oldest = last_ok - KEPT_STEPS.to_i64()
+    // Only what can be seen: the first sample that matters, and the last.
+    let skip: u64 = if step_of(p.from_ms) >= oldest { 0 } else { ((oldest * STEP_MS - p.from_ms) / p.step_ms).to_u64() }
+    if skip >= n || p.from_ms > last_ok * STEP_MS { return }
+    let at = if t.open(p.machine, step_of(p.from_ms + skip.to_i64() * p.step_ms)) is .Some(i) { i } else { return }
+    let len = t.all[at].total.len()
+    if p.cores is .Some(cs) {
+        while t.all[at].cores.len() < cs.len() && t.all[at].cores.len() < CORES_MAX {
+            let one: Vec<u8> = []
+            for _i in 0..len { one.push(UNKNOWN) }
+            t.all[at].cores.push(move one)
+        }
+    }
+    for i in skip..n {
+        let to = step_of(p.from_ms + i.to_i64() * p.step_ms)
+        if to > last_ok { break }
+        // A longer step than ours fills several, a shorter one is written over by the next.
+        let from = if i == skip || p.step_ms <= STEP_MS { to } else { step_of(p.from_ms + (i.to_i64() - 1) * p.step_ms) + 1 }
+        for s in from..to + 1 {
+            if !t.all[at].reach(s) { continue }
+            let k = (s - t.all[at].first).to_u64()
+            if p.total is .Some(xs) {
+                if i < xs.len() && xs[i] >= 0.0 && xs[i] < 100_000.0 { t.all[at].total[k] = (xs[i] + 0.5).to_i32() }
+            }
+            if p.cores is .Some(cs) {
+                for c in 0..cs.len() {
+                    if c >= t.all[at].cores.len() { break }
+                    let x = if i < cs[c].len() { level_of(cs[c].byte(i)) } else { UNKNOWN }
+                    // A hole never wipes out what is known.
+                    if x != UNKNOWN { t.all[at].cores[c][k] = x }
+                }
+            }
+        }
+    }
+}
+
+/// What the snapshot itself says about the load now, where the record says nothing. Before
+/// `boot_ms` the machine was off, so nothing is joined over that.
+priv fn Tracks.note(mut t: Tracks, machine: str, used: f64, seen_ms: i64, boot_ms: i64) {
+    let s = step_of(seen_ms)
+    let at = if t.open(machine, s) is .Some(i) { i } else { return }
+    if !t.all[at].reach(s) { return }
+    let k = (s - t.all[at].first).to_u64()
+    let x = if used > 0.0 && used < 10_000.0 { (used * 10.0 + 0.5).to_i32() } else { 0i32 }
+    if t.all[at].total[k] != NO_LOAD { return }
+    t.all[at].total[k] = x
+    let i = k
+    let floor = if t.began > step_of(boot_ms) { t.began } else { step_of(boot_ms) }
+    let back: i64 = 0
+    while i > 0 && back < JOIN_STEPS && t.all[at].first + i.to_i64() > floor && t.all[at].total[i - 1] == NO_LOAD { i -= 1; back += 1 }
+    // A hole that nobody has filled for longer than that stays a hole.
+    if i > 0 && t.all[at].total[i - 1] != NO_LOAD { for j in i..k { t.all[at].total[j] = x } }
+}
+
+/// Everything that a snapshot says about loads. The pieces themselves aren't kept in it.
+pub fn Tracks.accept(mut t: Tracks, mut s: Snapshot) {
+    let pieces = std.mem.take(mut s.tracks)
+    for p in pieces { if has_machine(s, p.machine) { t.take(p, s.time_ms) } }
+    for m in s.machines {
+        if m.state == "offline" || m.name.is_empty() { continue }
+        t.note(m.name, m.cpu_used, if m.last_seen_ms > 0 && m.last_seen_ms < s.time_ms { m.last_seen_ms } else { s.time_ms }, m.boot_ms)
+    }
+    let i: u64 = 0
+    // A machine that nobody has heard of for an hour leaves its room to others.
+    while i < t.all.len() {
+        let end = t.all[i].first + t.all[i].total.len().to_i64()
+        if end + KEPT_STEPS.to_i64() < step_of(s.time_ms) { let _ = try t.all.remove(i) } else { i += 1 }
+    }
+    t.rev += 1
+}
+
+/// The mean level of `core` over steps `from..to`, 0 to 10, or `UNKNOWN`.
+pub fn Record.level(r: Record, core: u64, from: i64, to: i64) -> u8 {
+    if core >= r.cores.len() { return UNKNOWN }
+    let (sum, n): (u64, u64) = (0, 0)
+    let lo = if from > r.first { from } else { r.first }
+    let end = r.first + r.cores[core].len().to_i64()
+    let hi = if to < end { to } else { end }
+    for s in lo..hi {
+        let x = r.cores[core][(s - r.first).to_u64()]
+        if x != UNKNOWN { sum += x.to_u64(); n += 1 }
+    }
+    if n == 0 { UNKNOWN } else { ((sum * 2 + n) / (2 * n)).to_u8() }
+}
+
+/// Whether anything at all is recorded about one of `cores` over steps `from..to`.
+pub fn Record.knows(r: Record, cores: Vec<u64>, from: i64, to: i64) -> bool {
+    for c in cores { if r.level(c, from, to) != UNKNOWN { return true } }
+    false
+}
+
+/// The mean load over steps `from..to` in tenths of a core, or `NO_LOAD`.
+pub fn Record.load(r: Record, from: i64, to: i64) -> i32 {
+    let (sum, n): (i64, i64) = (0, 0)
+    let lo = if from > r.first { from } else { r.first }
+    let end = r.first + r.total.len().to_i64()
+    let hi = if to < end { to } else { end }
+    for s in lo..hi {
+        let x = r.total[(s - r.first).to_u64()]
+        if x != NO_LOAD { sum += x.to_i64(); n += 1 }
+    }
+    if n == 0 { NO_LOAD } else { ((sum * 2 + n) / (2 * n)).to_i32() }
+}
+
+/// The last step before `s` that is known, for the length of an outage.
+pub fn Record.last_before(r: Record, s: i64) -> Option<i64> {
+    let i = (if s - r.first < r.total.len().to_i64() { s - r.first } else { r.total.len().to_i64() })
+    while i > 0 {
+        i -= 1
+        if r.total[i.to_u64()] != NO_LOAD { return .Some(r.first + i) }
+    }
+    .None
+}
+
+/// Core numbers as Linux writes them: `1-8`, `0,2-3`. Sorted, each once; a text that isn't that is
+/// no cores at all.
+pub fn read_cpus(text: str) -> Vec<u64> {
+    let has: Vec<bool> = []
+    if text.is_empty() || text.len() > 2000 { return [] }
+    let i: u64 = 0
+    while i <= text.len() {
+        let from = number_at(text, mut i) ?? { return [] }
+        let to = from
+        if i < text.len() && text.byte(i) == '-' { i += 1; to = number_at(text, mut i) ?? { return [] } }
+        if to < from || to >= CORES_MAX { return [] }
+        while has.len() <= to { has.push(false) }
+        for c in from..to + 1 { has[c] = true }
+        if i < text.len() && text.byte(i) != ',' { return [] }
+        i += 1
+    }
+    let out: Vec<u64> = []
+    for c in 0..has.len() { if has[c] { out.push(c) } }
+    out
+}
+
+priv fn number_at(text: str, mut i: u64) -> Option<u64> {
+    let x: u64 = 0
+    let n: u64 = 0
+    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' && n < 5 {
+        x = x * 10 + (text.byte(i) - '0').to_u64()
+        n += 1
+        i += 1
+    }
+    if n == 0 { .None } else { .Some(x) }
+}
+
+/// A row of cores next to each other.
+@derive(Copy, Eq)
+pub struct Run { pub lo: u64, pub hi: u64 }
+
+pub fn runs(cpus: Vec<u64>) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for c in cpus {
+        let n = out.len()
+        if n > 0 && out[n - 1].hi + 1 == c { out[n - 1].hi = c } else { out.push(Run { lo: c, hi: c }) }
+    }
+    out
+}
+
+/// `1–8, 12`.
+pub fn cpu_words(cpus: Vec<u64>) -> str {
+    let out = ""
+    for r in runs(cpus) {
+        if !out.is_empty() { out.push(", ") }
+        out.push(if r.lo == r.hi { "${r.lo}" } else { "${r.lo}–${r.hi}" })
+    }
+    out
+}

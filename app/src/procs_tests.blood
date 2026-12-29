@@ -1,0 +1,29 @@
+namespace berthapp
+
+test "a table of processes is read as a tree" {
+    let p = Procs {}
+    assert p.line("{\"id\":\"bear-1\",\"time_ms\":1,\"more\":3,\"procs\":[{\"pid\":10,\"ppid\":0,\"core\":1,\"cpu_pct\":0,\"rss_mb\":8,\"seconds\":24,\"command\":\"init\"},{\"pid\":20,\"ppid\":10,\"command\":\"bash -c x\"},{\"pid\":30,\"ppid\":20,\"cpu_pct\":308.4,\"command\":\"go vet\"},{\"pid\":40,\"ppid\":99,\"command\":\"lost\"}]}")
+    assert p.phase == ProcPhase.Live && p.more == 3 && p.list.len() == 4 && p.list[1].core == -1
+    assert depths(p.list) == [0, 1, 2, 0]
+}
+
+test "an old berth answers with the fleet, and that is no table" {
+    let p = Procs {}
+    assert !p.line("{\"schema\":1,\"time_ms\":1,\"machines\":[],\"boxes\":null}") && p.phase == ProcPhase.Absent
+    assert !p.line("no such command") && p.list.is_empty()
+    assert p.line("{\"id\":\"bear-1\",\"procs\":[]}") && p.phase == ProcPhase.Live
+}
+
+test "a table of any length and depth stays bounded" {
+    let text = "{\"procs\":["
+    for i in 1..1000u64 { text.push("${if i > 1 { "," } else { "" }}{\"pid\":$i,\"ppid\":${i - 1},\"command\":\"x\"}") }
+    text.push("]}")
+    let p = Procs {}
+    assert p.line(text) && p.list.len() == PROCS_MAX
+    for d in depths(p.list) { assert d <= 12 }
+}
+
+test "a program is called by its name" {
+    assert without_path("/usr/local/go/bin/go vet ./a/b") == "go vet ./a/b" && without_path("./x/y z") == "./x/y z"
+    assert without_path("/") == "/" && without_path("") == "" && without_path("bash -c /bin/ls") == "bash -c /bin/ls"
+}

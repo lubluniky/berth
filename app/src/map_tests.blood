@@ -1,0 +1,367 @@
+namespace berthapp
+
+priv fn none_overlap(rects: Vec<ui.Rect>) -> bool {
+    for i in 0..rects.len() { for k in 0..i { if overlap(rects[i], rects[k], 10.0) { return false } } }
+    true
+}
+
+priv fn rects_of(m: MapScreen) -> Vec<ui.Rect> { [c.rect for c in m.chips] }
+
+priv fn job_of(id: str, client: str, machine: str) -> Job {
+    let j = job(id)
+    j.client = client.clone()
+    j.machine = machine.clone()
+    j
+}
+
+priv fn on_map(move a: App) -> App {
+    a.map.look = .Map
+    a
+}
+
+priv fn map_of(a: App) -> MapScreen { if screen(a).map is .Some(m) { m.clone() } else { map_screen(a, Snapshot {}) } }
+
+priv fn chip_named(m: MapScreen, name: str) -> Chip {
+    for c in m.chips { if c.name == name { return c.clone() } }
+    small_chip("none", "none", "", 0.0, false)
+}
+
+/// The wires as they read, those without a job left out.
+priv fn tags(m: MapScreen) -> Vec<str> { ["${c.tag} ${c.more}" for c in m.cords if c.kind != WireKind.Idle && !c.tag.is_empty()] }
+
+priv fn small() -> App {
+    on_map(app_with([mac("desk", true), server("bear", "online"), server("yak", "online")], [job_of("bear-1", "desk", "bear")]))
+}
+
+test "one scale for all: a square is a core and a cell is a gigabyte" {
+    let (s, l) = (shape_of(6, 12), shape_of(32, 256))
+    assert s.per == 6 && l.per == 12 && l.w > s.w
+    for (n, g) in [(1u64, 1u64), (6, 12), (18, 94), (32, 256), (128, 512), (400, 4000)] {
+        let x = shape_of(n, g)
+        let last = cell_at((if n > CORES_DRAWN { CORES_DRAWN } else { n }) - 1, x.per, CORE_STEP, CORES_Y)
+        assert last.x + CORE <= x.w - CHIP_PAD + 0.1 && last.y + CORE < x.mem_y
+        let gig = cell_at((if g > GIGS_DRAWN { GIGS_DRAWN } else { g }) - 1, x.gigs_per, GIG_STEP, x.mem_y)
+        assert gig.x + GIG <= x.w - CHIP_PAD + 0.1 && gig.y + GIG < x.disk_y && x.disk_y < x.h
+        assert cell_under(last.x + 3.0, last.y + 3.0, n, x.per, CORE_STEP, CORES_Y) is .Some(_)
+    }
+    assert cell_under(2.0, 2.0, 9, 6, CORE_STEP, CORES_Y) is .None
+}
+
+test "a tidy map of any size keeps the machines apart" {
+    for servers in 0..9u64 {
+        let ms: Vec<Machine> = [mac("desk", true), mac("laptop", false)]
+        for i in 0..servers { let m = server("s$i", "online"); m.cpu_total = (8 + i * 8).to_f64(); if i % 3 == 2 { m.class = "guest" }; ms.push(move m) }
+        let m = map_of(on_map(app_with(move ms, [])))
+        assert m.chips.len() == servers + 4 && none_overlap(rects_of(m))
+    }
+}
+
+test "a core shows whose it is and how busy it is" {
+    let bear = server("bear", "online")
+    bear.cpu_total = 6.0
+    bear.cpus_tasks = "1-5"
+    let j = job("bear-1")
+    j.cpus = "1-2"
+    let t = Track { machine: "bear", from_ms: NOW - 9 * STEP_MS, step_ms: STEP_MS, cores: .Some(["bbbbbbbbbb", "kkkkkkkkkk", "ffffffffff", "aaaaaaaaaa", "..........", "aaaaaaaaaa"]), total: .None }
+    let a = on_map(app_of(Snapshot { time_ms: NOW, machines: [move bear], jobs: [move j], tracks: [move t] }))
+    a.on(.Pick("bear-1"))
+    let c = chip_named(map_of(a), "bear")
+    assert c.cores.len() == 6 && c.cores[0].kept && !c.cores[1].kept
+    assert c.cores[1].job == "bear-1" && c.cores[1].fill == 100 && c.cores[1].picked && c.cores[2].fill == 50 && c.cores[3].job.is_empty() && c.cores[3].fill == 0
+    // 8 GB are given, 2 of them used; the machine itself uses the rest of its 30.
+    assert c.gigs[0].n == 2 && c.gigs[0].used && c.gigs[1].n == 6 && !c.gigs[1].used && c.gigs[2].job.is_empty() && c.gigs[2].n == 28
+    assert c.over_right == "обещано 12 из 30 ядер"
+}
+
+test "a wire for every job, dashes for the queue, and no wire for what isn't known" {
+    let barn = Machine { name: "barn", kind: "watched", state: "online", last_seen_ms: NOW, cpu_total: 12.0, cpu_used: 3.0 }
+    let a = on_map(app_of(Snapshot {
+        time_ms: NOW, machines: [mac("desk", true), mac("laptop", false), server("bear", "online"), server("fox", "offline"), move barn]
+        jobs: [job_of("bear-1", "desk", "bear"), job_of("bear-2", "desk", "bear"), job_of("fox-4", "laptop", "fox")]
+        queue: [Waiting { request_id: "q", client: "desk", cpu: 1.0, machines: .Some(["bear"]), since_ms: NOW - 65_000 }]
+    }))
+    let m = map_of(a)
+    assert tags(m) == ["1 4 ядра", "2 4 ядра", "ждёт 1 ядро", "4 4 ядра"]
+    for c in m.cords { if c.tag == "4" { assert c.kind == WireKind.Lost } }
+    // Nothing leads to a watched machine but the thin line of the spare ones.
+    let idle: Vec<str> = [c.tag.clone() for c in m.cords if c.kind == WireKind.Idle]
+    assert idle == [""] && [c.role.clone() for c in m.chips if c.name == "barn"] == ["наблюдение"]
+    assert m.chips[m.chips.len() - 2].name == "Boat" && m.chips[m.chips.len() - 1].name == "Runpod" && m.chips[m.chips.len() - 1].dashed
+}
+
+test "a big server with many jobs: names don't cover each other or the pins, the rest is counted" {
+    let bear = server("bear", "online")
+    bear.mem_total_mb = 262_144.0
+    let jobs: Vec<Job> = []
+    for i in 0..40u64 { jobs.push(job_of("bear-a$i", if i % 2 == 0 { "desk" } else { "laptop" }, "bear")) }
+    let a = on_map(app_with([mac("desk", true), mac("laptop", false), move bear], move jobs))
+    let m = map_of(a)
+    let c = chip_named(m, "bear")
+    let shown: u64 = 0
+    let work: Vec<Cord> = [w.clone() for w in m.cords if w.kind == WireKind.Work]
+    assert work.len() <= wires_max(c.rect.h) + 2 && work.len() >= 5
+    for i in 0..work.len() {
+        assert work[i].at.x < c.rect.x - 40.0
+        for k in 0..i { assert (work[i].at.y - work[k].at.y).abs() >= 14.0 }
+        if work[i].tag.starts_with("ещё") { shown += std.text.parse_u64(std.text.strip_prefix(work[i].tag, "ещё ") ?? "") ?? 0 } else { shown += 1 }
+    }
+    assert shown == 40 && c.cores.len() == 32 && c.gigs.len() > 0
+}
+
+test "wires run at right angles from pin to pin" {
+    let (a, b) = (ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(200.0, 80.0))
+    let w = bent(a, b, 60.0)
+    assert w.len() == 4 && wire_distance(w, ui.canvas.Pt.new(60.0, 40.0)) < 0.1 && wire_distance(w, ui.canvas.Pt.new(200.0, 0.0)) > 50.0
+    assert bent(a, ui.canvas.Pt.new(200.0, 0.0), 60.0).len() == 2
+    let c = chamfered(w, 9.0)
+    assert c.len() == 6 && c[0] == a && c[5] == b
+}
+
+// Names that nobody has checked
+
+test "3000 unknown names take a few nodes and one line, and every job is counted" {
+    let jobs: Vec<Job> = [job_of("bear-own", "desk", "bear")]
+    for i in 0..3000u64 { jobs.push(job_of("bear-j$i", "a-stranger-$i", "bear")) }
+    let m = map_of(on_map(app_with([mac("desk", true), server("bear", "online")], move jobs)))
+    let names: Vec<str> = [c.name.clone() for c in m.chips if c.small && !c.dashed]
+    assert names == ["a-stranger-0", "a-stranger-1", "a-stranger-2", "a-stranger-3", "Ещё 2996 маков"]
+    assert m.cords.len() < 40 && none_overlap(rects_of(m))
+}
+
+test "a name of 131 KB is never written down, and the arrangement outlives it" {
+    let long = "x"
+    while long.len() < 131_072 { long = "$long$long" }
+    let a = on_map(app_with([mac("desk", true), server("bear", "online")], [job_of("bear-1", "desk", "bear"), job_of("bear-2", long, "bear")]))
+    let p = spot_of(a, "bear")
+    a.mouse(.Down { x: p.x, y: p.y })
+    a.mouse(.Up { x: p.x - 100.0, y: p.y })
+    a.follow()
+    let text = write_places(a.map.places)
+    assert text.len() < 1000 && read_places(text) == a.map.places && a.map.places.len() == 4
+}
+
+test "the longest list of the worst names can be read again, a damaged one is an untouched map" {
+    let places: Vec<Place> = []
+    let nasty = ""
+    while nasty.len() < KEY_BYTES - 3 { nasty.push("\u{1}") }
+    for i in 0..KEPT_MAX { places.push(Place { key: "$nasty${100 + i}", x: -19_999.123_456_789, y: 19_999.987_654_321 }) }
+    let text = write_places(places)
+    assert text.len() > 150_000 && text.len() <= KEPT_BYTES && read_places(text) == places
+    // The second is from the map as it was drawn before: machines had other sizes.
+    for bad in ["", "{", "[]", "{\"v\":2,\"places\":[{\"key\":\"m:bear\",\"x\":1,\"y\":1}]}", "{\"places\":7}"] { assert read_places(bad).is_empty() }
+    let odd = read_places("{\"v\":3,\"places\":[{\"key\":\"far\",\"x\":1e300,\"y\":0},{\"key\":\"\",\"x\":1,\"y\":1},{\"key\":\"ok\",\"x\":5,\"y\":6},{\"key\":\"ok\",\"x\":7,\"y\":8}]}")
+    assert odd == [Place { key: "ok", x: 5.0, y: 6.0 }]
+}
+
+// The view
+
+test "zoom keeps the point under the fingers and has limits" {
+    let c = Cam { x: 100.0, y: 50.0, z: 1.0 }
+    let p = c.to_map(300.0, 200.0)
+    let q = c.zoomed(1.7, 300.0, 200.0).to_view(p)
+    assert (q.x - 300.0).abs() < 0.1 && (q.y - 200.0).abs() < 0.1
+    assert c.zoomed(1000.0, 0.0, 0.0).z == ZOOM_MAX && c.zoomed(0.0001, 0.0, 0.0).z == ZOOM_MIN
+    assert c.zoomed(0.0, 1.0, 1.0) == c && c.zoomed(0.0 / 0.0, 1.0, 1.0) == c
+}
+
+test "the whole map fits, is never blown up, and can't be lost" {
+    let b = ui.Rect.new(-50.0, -100.0, 1100.0, 600.0)
+    let c = fit(b, 1180.0, 480.0)
+    let (a, z) = (c.to_view(ui.canvas.Pt.new(b.x, b.y)), c.to_view(ui.canvas.Pt.new(b.x + b.w, b.y + b.h)))
+    assert a.x >= 0.0 && a.y >= 0.0 && z.x <= 1180.0 && z.y <= 480.0
+    assert fit(ui.Rect.new(0.0, 0.0, 100.0, 100.0), 1180.0, 480.0).z == 1.0 && fit(ui.Rect.new(0.0, 0.0, 9000.0, 9000.0), 1180.0, 480.0).z == FIT_MIN
+    let far = Cam { x: 1.0e7, y: -1.0e7, z: 1.0 }.held(b, 1180.0, 480.0)
+    let corner = far.to_view(ui.canvas.Pt.new(b.x + b.w, b.y))
+    assert corner.x > 0.0 && corner.x < 1180.0 && corner.y > 0.0 && corner.y < 480.0
+}
+
+// The mouse
+
+priv const VIEW_W: f32 = 1180.0
+priv const VIEW_H: f32 = 486.0
+
+priv fn in_view(m: MapScreen, x: f32, y: f32) -> ui.canvas.Pt { eyes(m, VIEW_W, VIEW_H).to_view(ui.canvas.Pt.new(x, y)) }
+
+/// Where the name of a machine is in the view: a click there means the machine.
+priv fn spot_of(a: App, name: str) -> ui.canvas.Pt {
+    let m = map_of(a)
+    let r = chip_named(m, name).rect
+    in_view(m, r.x + 30.0, r.y + 15.0)
+}
+
+priv fn App.mouse(mut a: App, what: MapMsg) { a.on(.OnMap { what: what.clone(), w: VIEW_W, h: VIEW_H }) }
+
+priv fn App.press(mut a: App, p: ui.canvas.Pt) {
+    a.mouse(.Down { x: p.x, y: p.y })
+    a.mouse(.Up { x: p.x, y: p.y })
+}
+
+test "a click means the machine, the core's job, its memory, its wire or nothing" {
+    let a = small()
+    a.press(spot_of(a, "bear"))
+    assert a.spot == Spot.Machine("bear") && screen(a).low.offer == Offer.Drain
+    let m = map_of(a)
+    let c = chip_named(m, "bear")
+    let core = cell_at(2, c.shape.per, CORE_STEP, CORES_Y)
+    a.press(in_view(m, c.rect.x + core.x + 10.0, c.rect.y + core.y + 10.0))
+    assert a.chosen() == "bear-1" && a.spot == Spot.Nothing
+    a.on(.Close)
+    let gig = cell_at(5, c.shape.gigs_per, GIG_STEP, c.shape.mem_y)
+    a.press(in_view(m, c.rect.x + gig.x + 5.0, c.rect.y + gig.y + 5.0))
+    assert a.chosen() == "bear-1"
+    a.on(.Close)
+    // A free core is the machine's own.
+    let free = cell_at(20, c.shape.per, CORE_STEP, CORES_Y)
+    a.press(in_view(m, c.rect.x + free.x + 10.0, c.rect.y + free.y + 10.0))
+    assert a.chosen().is_empty() && a.spot == Spot.Machine("bear")
+    for w in m.cords { if w.kind == WireKind.Work { a.press(in_view(m, w.at.x, w.at.y)) } }
+    assert a.chosen() == "bear-1"
+    a.on(.Close)
+    a.press(spot_of(a, "Boat"))
+    a.press(ui.canvas.Pt.new(3.0, 3.0))
+    assert a.chosen().is_empty() && a.spot == Spot.Nothing
+}
+
+test "a node goes where it is dragged, stays there, and the rest stays too" {
+    let a = small()
+    let before = map_of(a)
+    let p = spot_of(a, "bear")
+    a.mouse(.Down { x: p.x, y: p.y })
+    a.mouse(.Move { x: p.x + 2.0, y: p.y })
+    assert a.map.places.is_empty()
+    a.mouse(.Move { x: p.x + 100.0, y: p.y + 50.0 })
+    a.mouse(.Up { x: p.x + 100.0, y: p.y + 50.0 })
+    assert a.orders == [Order.Keep] && a.spot == Spot.Nothing
+    let after = map_of(a)
+    for i in 0..after.chips.len() {
+        let (o, n) = (before.chips[i].rect, after.chips[i].rect)
+        if after.chips[i].name == "bear" { assert n.x > o.x + 90.0 && n.y > o.y + 40.0 } else { assert o == n }
+    }
+    // Another start of the app reads what this one wrote.
+    let b = small()
+    b.map.places = read_places(write_places(a.map.places))
+    assert rects_of(map_of(b)) == rects_of(after)
+    b.mouse(.Tidy)
+    assert rects_of(map_of(b)) == rects_of(before) && b.map.places.is_empty()
+}
+
+test "the field is moved and scaled, and a lost pointer leaves nothing held" {
+    let a = small()
+    a.mouse(.Down { x: 5.0, y: 5.0 })
+    a.mouse(.Move { x: 45.0, y: 25.0 })
+    let c = eyes(map_of(a), VIEW_W, VIEW_H)
+    a.mouse(.Cancel)
+    a.mouse(.Move { x: 0.0, y: 0.0 })
+    assert eyes(map_of(a), VIEW_W, VIEW_H) == c && a.map.places.is_empty() && a.orders.is_empty()
+    a.mouse(.Wheel { x: 100.0, y: 100.0, dx: 0.0, dy: -30.0, zoom: true, precise: true })
+    assert eyes(map_of(a), VIEW_W, VIEW_H).z > c.z
+    a.mouse(.Wheel { x: 100.0, y: 100.0, dx: 0.0 / 0.0, dy: 1.0, zoom: false, precise: true })
+    a.mouse(.Fit)
+    assert a.map.cam is .None
+}
+
+test "a pinch and the wheel keep the point under the fingers, within the same limits" {
+    let a = small()
+    a.mouse(.Fit)
+    let (x, y): (f32, f32) = (400.0, 150.0)
+    let under = eyes(map_of(a), VIEW_W, VIEW_H).to_map(x, y)
+    // Two fingers in small steps, as the trackpad tells them, and the same with ⌘ and the wheel.
+    for i in 0..60u64 {
+        a.mouse(if i % 2 == 0 { .Zoom { by: 1.01, x, y } } else { .Wheel { x, y, dx: 0.0, dy: -1.25, zoom: true, precise: true } })
+        let q = eyes(map_of(a), VIEW_W, VIEW_H).to_view(under)
+        assert (q.x - x).abs() < 0.1 && (q.y - y).abs() < 0.1
+    }
+    assert eyes(map_of(a), VIEW_W, VIEW_H).z > 1.0
+    for (by, end) in [(2.0f32, ZOOM_MAX), (0.5f32, ZOOM_MIN)] {
+        for _i in 0..8u64 { a.mouse(.Zoom { by, x, y }) }
+        assert eyes(map_of(a), VIEW_W, VIEW_H).z == end
+    }
+}
+
+test "texts are stretched only while the scale changes" {
+    let a = small()
+    a.mouse(.Wheel { x: 100.0, y: 100.0, dx: 5.0, dy: 5.0, zoom: false, precise: true })
+    assert !map_of(a).zooming
+    a.mouse(.Zoom { by: 1.1, x: 100.0, y: 100.0 })
+    assert map_of(a).zooming
+    // The first look at the clock starts the wait, however old the time was that the app knew.
+    let t = a.now_ns + 50 * SETTLE_NS
+    a.tick(t, a.wall_ms)
+    assert map_of(a).zooming
+    a.tick(t + SETTLE_NS - 1, a.wall_ms)
+    assert map_of(a).zooming
+    a.mouse(.Zoom { by: 1.1, x: 100.0, y: 100.0 })
+    a.tick(t + SETTLE_NS, a.wall_ms)
+    assert map_of(a).zooming
+    a.tick(t + 2 * SETTLE_NS, a.wall_ms)
+    assert !map_of(a).zooming
+    // At the limit nothing changes any more.
+    for _i in 0..8u64 { a.mouse(.Zoom { by: 2.0, x: 100.0, y: 100.0 }) }
+    a.tick(t + 3 * SETTLE_NS, a.wall_ms)
+    a.tick(t + 4 * SETTLE_NS, a.wall_ms)
+    a.mouse(.Zoom { by: 2.0, x: 100.0, y: 100.0 })
+    assert !map_of(a).zooming
+}
+
+priv fn drag(mut a: App, name: str, dx: f32, dy: f32) {
+    let p = spot_of(a, name)
+    a.mouse(.Down { x: p.x, y: p.y })
+    a.mouse(.Up { x: p.x + dx, y: p.y + dy })
+}
+
+test "a server that joins an arranged map gets a free spot for good, but only while the map is seen" {
+    let a = small()
+    drag(mut a, "yak", 300.0, 0.0)
+    a.orders = []
+    let more = last_of(a)
+    more.machines.push(server("cat", "online"))
+    a.unseen = true
+    a.next(move more)
+    assert find_place(a.map.places, "m:cat") is .None
+    a.unseen = false
+    a.map.look = .Overview
+    a.follow()
+    assert find_place(a.map.places, "m:cat") is .None
+    a.map.look = .Map
+    a.follow()
+    assert a.orders == [Order.Keep] && find_place(a.map.places, "m:cat") is .Some(_)
+    assert none_overlap(rects_of(map_of(a)))
+}
+
+test "a crowd of names doesn't push out what the owner has arranged" {
+    let a = on_map(app_with([mac("desk", true), server("bear", "online")], [job_of("bear-1", "a-stranger", "bear")]))
+    drag(mut a, "a-stranger", 20.0, 100.0)
+    let kept = a.map.places.clone()
+    assert kept.len() == 5
+    // Ever new names, snapshot after snapshot.
+    for round in 0..60u64 {
+        let t = last_of(a)
+        t.jobs = [job_of("bear-1", "a-stranger", "bear")]
+        for i in 0..20u64 { t.jobs.push(job_of("bear-r$i", "a-new-$round-$i", "bear")) }
+        a.next(move t)
+    }
+    assert a.map.places.len() <= KEPT_MAX
+    for k in 0..kept.len() { assert a.map.places[k] == kept[k] }
+    assert read_places(write_places(a.map.places)) == a.map.places
+}
+
+test "a click means what was drawn, not what has come in since" {
+    let a = small()
+    let drawn = screen(a)
+    let p = spot_of(a, "bear")
+    let more = last_of(a)
+    let machines: Vec<Machine> = [mac("desk", true), server("ant", "online")]
+    for m in more.machines { if m.name != "desk" { machines.push(m.clone()) } }
+    more.machines = move machines
+    a.next(move more)
+    // `ant` stands now where `bear` is still drawn.
+    a.on_shown(.OnMap { what: .Down { x: p.x, y: p.y }, w: VIEW_W, h: VIEW_H }, drawn)
+    // Even when the new map is drawn before the button goes up.
+    a.on_shown(.OnMap { what: .Up { x: p.x, y: p.y }, w: VIEW_W, h: VIEW_H }, screen(a))
+    assert a.spot == Spot.Machine("bear")
+}
+
+test "a long line on a narrow plate breaks after its comma" {
+    assert at_comma("облако, по желанию") == ["облако,", "по желанию"]
+    assert at_comma("optional cloud") == ["optional cloud"]
+}

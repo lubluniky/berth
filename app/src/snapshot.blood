@@ -1,0 +1,230 @@
+/// The answer of `berth status --json`, as `berth/docs/status-json.md` describes it.
+/// Every number that only gets drawn is an `f64`, so a CLI that starts to print `7.5` where it
+/// printed `7` doesn't cost the owner the whole snapshot. Lists are optional because Go writes an
+/// empty one as `null`.
+namespace berthapp
+
+pub const SCHEMA: u64 = 1
+
+/// What a new job can really get now. Bookings alone don't tell: a server hands out cores that
+/// stand idle a second time, and keeps some of its memory really free.
+@derive(std.Json, Eq)
+pub struct Room {
+    pub cpu: f64 = 0.0
+    pub mem_mb: f64 = 0.0
+}
+
+@derive(std.Json, Eq)
+pub struct Machine {
+    pub name: str
+    /// What the owner calls it. Only for the eye: commands take `name`.
+    pub label: str = ""
+    pub kind: str = "server"
+    pub class: str = ""
+    pub state: str = "offline"
+    /// Why it is offline or pressured: unreachable, denied, busy or silent. The English `error`
+    /// beside it is for the terminal, so it isn't read here.
+    pub error_code: str = ""
+    @std.Json(rename: "self") pub is_self: bool = false
+    pub last_seen_ms: i64 = 0
+    pub latency_ms: f64 = 0.0
+    /// When it was started, 0 when that isn't known.
+    pub boot_ms: i64 = 0
+    /// Which cores jobs can get, as Linux writes it: `1-17`.
+    pub cpus_tasks: str = ""
+    pub cpu_total: f64 = 0.0
+    pub cpu_limit: f64 = 0.0
+    pub cpu_reserved: f64 = 0.0
+    pub cpu_used: f64 = 0.0
+    pub mem_total_mb: f64 = 0.0
+    pub mem_limit_mb: f64 = 0.0
+    pub mem_reserved_mb: f64 = 0.0
+    pub mem_used_mb: f64 = 0.0
+    /// `.None` on a mac, and from an agent that is too old to say.
+    pub free: Option<Room> = .None
+    pub disk_total_gb: f64 = 0.0
+    pub disk_limit_gb: f64 = 0.0
+    pub disk_reserved_gb: f64 = 0.0
+    pub disk_used_gb: f64 = 0.0
+    /// Of what is used: caches, images and logs of berth, and the files of jobs. Both are 0 when
+    /// the machine doesn't say.
+    pub disk_store_gb: f64 = 0.0
+    pub disk_tasks_gb: f64 = 0.0
+}
+
+@derive(std.Json, Eq)
+pub struct Job {
+    pub id: str
+    pub machine: str = ""
+    pub state: str = "running"
+    pub agent: str = ""
+    pub client: str = ""
+    pub project: str = ""
+    pub command: str = ""
+    pub keep: bool = false
+    /// The cores it runs on: `1-8`, `0,2-3`.
+    pub cpus: str = ""
+    pub cpu: f64 = 0.0
+    pub mem_mb: f64 = 0.0
+    pub disk_gb: f64 = 0.0
+    pub cpu_used: f64 = 0.0
+    pub mem_used_mb: f64 = 0.0
+    pub disk_used_mb: f64 = 0.0
+    pub files: str = ""
+    /// Why it didn't become what it should.
+    pub error: str = ""
+    pub created_ms: i64 = 0
+    pub started_ms: i64 = 0
+    pub expires_ms: i64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct Waiting {
+    pub request_id: str = ""
+    pub agent: str = ""
+    pub client: str = ""
+    pub project: str = ""
+    pub command: str = ""
+    pub cpu: f64 = 0.0
+    pub mem_mb: f64 = 0.0
+    pub since_ms: i64 = 0
+    pub machines: Option<Vec<str>>
+}
+
+@derive(std.Json, Eq)
+pub struct Past {
+    pub id: str = ""
+    pub machine: str = ""
+    pub agent: str = ""
+    pub client: str = ""
+    pub project: str = ""
+    pub command: str = ""
+    pub result: str = ""
+    pub exit_code: i64 = 0
+    /// Which program crashed inside, `node: SIGTRAP`, or only the signal. Empty proves nothing.
+    pub crash: str = ""
+    pub cpus: str = ""
+    pub cpu: f64 = 0.0
+    pub mem_mb: f64 = 0.0
+    pub mem_peak_mb: f64 = 0.0
+    pub cpu_seconds: f64 = 0.0
+    pub started_ms: i64 = 0
+    pub finished_ms: i64 = 0
+    pub duration_ms: i64 = 0
+}
+
+/// A piece of the recorded load of one machine. Sample `i` is about the `step_ms` that ended at
+/// `from_ms + i * step_ms`. A core is a text with one letter a sample: `a` is 0 %, `k` is 100 %.
+@derive(std.Json, Eq)
+pub struct Track {
+    pub machine: str = ""
+    pub from_ms: i64 = 0
+    pub step_ms: i64 = 0
+    pub cores: Option<Vec<str>>
+    /// Tenths of a core, -1 when nothing is known.
+    pub total: Option<Vec<f64>>
+}
+
+/// What one card says about itself, below 0 what it doesn't tell.
+@derive(std.Json, Eq)
+pub struct GpuMeter {
+    pub util_pct: f64 = -1.0
+    pub mem_used_mb: f64 = -1.0
+    pub mem_total_mb: f64 = -1.0
+    pub temp_c: f64 = -1.0
+    pub power_w: f64 = -1.0
+    pub power_limit_w: f64 = -1.0
+}
+
+/// A machine with GPUs that somebody has rented at Runpod. It costs money by the hour until it is deleted.
+@derive(std.Json, Eq)
+pub struct Gpu {
+    pub id: str = ""
+    pub type: str = ""
+    pub count: f64 = 0.0
+    pub agent: str = ""
+    pub client: str = ""
+    /// `starting`, `busy` (some work was seen at the last look), `idle`, `unguarded` or `stopped`.
+    pub state: str = ""
+    pub image: str = ""
+    pub disk_gb: f64 = 0.0
+    pub created_ms: i64 = 0
+    /// When it is deleted if no more work is seen. One that starts: when it is given up.
+    pub expires_ms: i64 = 0
+    pub keep: bool = false
+    pub keep_until_ms: i64 = 0
+    /// Dollars, below 0 when nobody has told.
+    pub cost_per_hour: f64 = -1.0
+    pub spent: f64 = -1.0
+    /// When Runpod last answered about it.
+    pub last_seen_ms: i64 = 0
+    /// Card by card, as it was at `cards_ms`; nothing when nobody has measured.
+    pub cards: Option<Vec<GpuMeter>> = .None
+    pub cards_ms: i64 = 0
+}
+
+/// Something about the money or the watch over it. The English `text` is for the terminal.
+@derive(std.Json, Eq)
+pub struct GpuWarning {
+    pub code: str = ""
+    pub gpu: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Wire {
+    pub schema: u64
+    pub time_ms: i64
+    pub interval_ms: i64 = 2000
+    pub machines: Option<Vec<Machine>>
+    pub boxes: Option<Vec<Job>>
+    pub queue: Option<Vec<Waiting>>
+    pub history: Option<Vec<Past>>
+    pub tracks: Option<Vec<Track>>
+    pub gpus: Option<Vec<Gpu>>
+    pub gpu_warnings: Option<Vec<GpuWarning>>
+}
+
+@derive(std.Json)
+priv struct Head { schema: u64 }
+
+/// One accepted snapshot.
+@derive(Eq)
+pub struct Snapshot {
+    pub time_ms: i64 = 0
+    pub interval_ms: i64 = 2000
+    pub machines: Vec<Machine> = []
+    pub jobs: Vec<Job> = []
+    pub queue: Vec<Waiting> = []
+    pub history: Vec<Past> = []
+    pub tracks: Vec<Track> = []
+    pub gpus: Vec<Gpu> = []
+    pub gpu_warnings: Vec<GpuWarning> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum BadLine {
+    /// Not JSON, or not the JSON the contract describes.
+    Broken
+    /// The CLI speaks a newer contract, so its numbers may mean something else.
+    Newer
+}
+
+/// Reads one NDJSON line.
+pub fn parse_line(line: [u8]) -> Snapshot fails { BadLine } {
+    let head = try { std.json.decode_bytes<Head>(line)? } catch { std.json.Bad { .. } => fail .Broken }
+    if head.schema > SCHEMA { fail .Newer }
+    let w = try { std.json.decode_bytes<Wire>(line)? } catch { std.json.Bad { .. } => fail .Broken }
+    let interval = if w.interval_ms < 500 { 500i64 } else if w.interval_ms > 600_000 { 600_000i64 } else { w.interval_ms }
+    let Wire { machines, boxes, queue, history, tracks, gpus, gpu_warnings, time_ms, .. } = move w
+    Snapshot {
+        time_ms
+        interval_ms: interval
+        machines: move machines ?? []
+        jobs: move boxes ?? []
+        queue: move queue ?? []
+        history: move history ?? []
+        tracks: move tracks ?? []
+        gpus: move gpus ?? []
+        gpu_warnings: move gpu_warnings ?? []
+    }
+}

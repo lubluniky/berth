@@ -1,0 +1,7 @@
+# The one version of Blood that builds this app. update-blood.sh changes it after a good build.
+BLOOD_VERSION=0.0.23
+# SHA-256 of the macOS arm64 archive, as in SHA256SUMS.txt of the release.
+BLOOD_ARCHIVE_SHA256=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+# The official installer that has been read, by tag and SHA-256. It installs any version.
+BLOOD_INSTALLER_TAG=v0.0.23
+BLOOD_INSTALLER_SHA256=efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3

@@ -1,0 +1,115 @@
+/// One running `berth`, read without threads and without waiting: its stdout is a pipe of ours that
+/// the window's event loop watches, so an idle app sleeps until bytes come.
+///
+/// `std.sys.IoChild` can read its own pipe, but doesn't tell its descriptor, and its blocking reads
+/// would need a thread each. So the child writes into a pipe made here, opened as `/dev/fd/N`.
+namespace berthapp
+
+/// The most bytes taken from one child in one turn of the loop, so none can freeze the window.
+pub const TURN_BYTES: u64 = 262_144
+priv const O_NONBLOCK_MAC: i32 = 4
+priv const F_SETFL_CMD: i32 = 4
+
+pub linear struct Proc {
+    priv child: std.sys.IoChild
+    priv fd: i32
+    priv wake: Option<ui.FdWake>
+    pub started_ns: u64
+    /// stdout is over.
+    pub ended: bool
+}
+
+/// Starts `path` with `args`. Its stdin is empty.
+pub fn Proc.start(path: str, args: Vec<str>, now_ns: u64) -> Proc needs { std.sys.Process, std.sys.ProcSys, std.os.Libc } fails { std.sys.IoError } {
+    let ends = std.sys.PipePair { read: -1, write: -1 }
+    try { let _ = std.sys.ProcSys.pipe(mut ends)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "pipe") }
+    let ready = try {
+        std.sys.close_on_exec(ends.read)?
+        std.sys.close_on_exec(ends.write)?
+        let _ = std.os.Libc.fcntl(ends.read, F_SETFL_CMD, O_NONBLOCK_MAC)?
+        true
+    } catch { std.os.Errno { .. } => false }
+    if !ready {
+        close_fd(ends.read)
+        close_fd(ends.write)
+        fail std.sys.io(.Other { code: std.os.EIO }, "pipe")
+    }
+    let cmd = std.sys.command(path)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let got: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .File { path: "/dev/fd/${ends.write}", append: true }
+        stderr: .Capture
+        own_group: true
+        reset_sigpipe: true
+    })
+    close_fd(ends.write)
+    match move got {
+        .Ok(child) => Proc { child: move child, fd: ends.read, wake: .None, started_ns: now_ns, ended: false }
+        .Err(e) => {
+            close_fd(ends.read)
+            fail e
+        }
+    }
+}
+
+priv fn close_fd(fd: i32) needs { std.os.Libc } {
+    let _ = try std.os.close(std.os.from_raw(fd))
+}
+
+/// Has the event loop of `sh` wake up when bytes come.
+pub fn Proc.watch(mut p: Proc, sh: ui.Window) needs { ui.WindowHost } {
+    if p.wake is .None && !p.ended { p.wake = sh.watch_fd(p.fd) }
+}
+
+/// Moves what is there into `into`, never waiting. Answers how many bytes came.
+pub fn Proc.drain(mut p: Proc, mut into: std.bytes.Bytes) -> u64 needs { std.os.Libc, ui.WindowHost } {
+    if p.ended { return 0 }
+    let total: u64 = 0
+    let chunk: [u8; 16384] = [0; 16384]
+    while total < TURN_BYTES {
+        let n: i64 = try { std.os.Libc.read(p.fd, mut chunk)? } catch {
+            std.os.Errno { code } => if code == std.os.EINTR { continue } else if code == std.os.EAGAIN { -1i64 } else { 0i64 }
+        }
+        if n < 0 { break }
+        if n == 0 {
+            p.ended = true
+            break
+        }
+        into.push_bytes(chunk[0..n.to_u64()])
+        total += n.to_u64()
+    }
+    if !p.ended {
+        if p.wake is .Some(w) { let _ = w.rearm() }
+    }
+    total
+}
+
+/// The exit status, once there is one.
+pub fn Proc.exit(mut p: Proc) -> Option<std.sys.Exit> {
+    match try p.child.try_wait() { .Ok(e) => e, .Err(_) => .None }
+}
+
+/// The last words on stderr, as far as they are there: a grandchild may hold the pipe open, so
+/// this doesn't wait for its end.
+pub fn Proc.last_words(mut p: Proc) -> str {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let n = p.child.read_stderr_within(mut all, 0) ?? 0
+        if n == 0 || all.len() > 65_536 { break }
+    }
+    let last = ""
+    for line in std.text.from_utf8_lossy(all).lines() {
+        let c = clean(line, 200)
+        if !c.is_empty() { last = c }
+    }
+    last
+}
+
+/// Ends the child if it still runs, with everything it started, and lets go of the pipe.
+pub fn Proc.finish(move p: Proc) needs { std.sys.Process, std.os.Libc, ui.WindowHost } {
+    let Proc { child, fd, wake, .. } = move p
+    if move wake is .Some(w) { w.close() }
+    close_fd(fd)
+    std.sys.IoChild.abort(move child)
+}

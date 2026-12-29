@@ -1,0 +1,547 @@
+/// Every word the window says, in English and in Russian side by side: a phrase is a function, so one
+/// without a translation doesn't compile. Numbers, times and plurals of both languages live here too.
+namespace berthapp
+
+@derive(Copy, Eq)
+pub enum Lang { En, Ru }
+
+/// The language for a tag of macOS such as `ru-RU`: Russian speaks Russian, everybody else gets English.
+pub fn lang_of(tag: str) -> Lang { if tag == "ru" || tag.starts_with("ru-") || tag.starts_with("ru_") { .Ru } else { .En } }
+
+priv fn Lang.pick(l: Lang, move en: str, move ru: str) -> str { match l { .En => en, .Ru => ru } }
+
+/// Whether a text of `berth` is in this language. What isn't can be read in the terminal.
+pub fn Lang.reads(l: Lang, text: str) -> bool { match l { .En => !has_cyrillic(text), .Ru => has_cyrillic(text) } }
+
+// Numbers
+
+priv fn sane(x: f64) -> f64 { if x > 0.0 && x < 1.0e12 { x } else { 0.0 } }
+
+/// The sign before the tenths.
+priv fn Lang.dot(l: Lang) -> str { l.pick(".", ",") }
+
+/// The Russian word for `n` things: `1 ядро`, `2 ядра`, `5 ядер`.
+priv fn plural(n: u64, one: str, few: str, many: str) -> str {
+    let tens = n % 100
+    let last = n % 10
+    if tens >= 11 && tens <= 14 { return many.clone() }
+    if last == 1 { return one.clone() }
+    if last >= 2 && last <= 4 { return few.clone() }
+    many.clone()
+}
+
+/// The English word for `n` things.
+priv fn many_of(n: u64, one: str, many: str) -> str { if n == 1 { one.clone() } else { many.clone() } }
+
+/// `7.4`, `12`: one digit after the point, none when it's zero or the number is 100 or more.
+pub fn Lang.num(l: Lang, x: f64) -> str {
+    let tenths = (sane(x) * 10.0 + 0.5).to_u64()
+    if tenths >= 1000 { return "${(tenths + 5) / 10}" }
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}${l.dot()}${tenths % 10}" }
+}
+
+/// One digit after the point, always: numbers in a column don't jump.
+pub fn Lang.tenth(l: Lang, x: f64) -> str {
+    let t = ((if x > 0.0 && x < 1.0e9 { x } else { 0.0f64 }) * 10.0 + 0.5).to_u64()
+    "${t / 10}${l.dot()}${t % 10}"
+}
+
+/// `3.62`.
+pub fn Lang.hundredth(l: Lang, x: f64) -> str {
+    let t = ((if x > 0.0 && x < 1.0e9 { x } else { 0.0f64 }) * 100.0 + 0.5).to_u64()
+    "${t / 100}${l.dot()}${two((t % 100).to_i64())}"
+}
+
+pub fn Lang.percent(l: Lang, n: u64) -> str { l.pick("$n%", "$n %") }
+
+/// `$0.69`, or `$?` when nobody has told.
+pub fn Lang.dollars(l: Lang, x: f64) -> str { if !(x >= 0.0) || x >= 1.0e9 { "$$?" } else { "$$${l.hundredth(x)}" } }
+
+/// `4 cores`, `0.5 cores`.
+pub fn Lang.cores(l: Lang, x: f64) -> str {
+    let n = l.num(x)
+    let tenths = (sane(x) * 10.0 + 0.5).to_u64()
+    let ru = if tenths % 10 != 0 && tenths < 1000 { "ядра" } else { plural((tenths + 5) / 10, "ядро", "ядра", "ядер") }
+    l.pick("$n ${if n == "1" { "core" } else { "cores" }}", "$n $ru")
+}
+
+/// The word after a number of cores that stands on its own.
+pub fn Lang.core_word(l: Lang, n: u64) -> str { l.pick(many_of(n, "core", "cores"), plural(n, "ядро", "ядра", "ядер")) }
+
+/// What a number is out of: `of 32`.
+pub fn Lang.out_of(l: Lang, what: str) -> str { l.pick("of $what", "из $what") }
+
+/// `of 17 cores`, `of 1 core`.
+pub fn Lang.of_cores(l: Lang, x: f64) -> str {
+    let n = l.num(x)
+    l.out_of(l.pick(l.cores(x), "$n ${if n == "1" { "ядра" } else { "ядер" }}"))
+}
+
+pub fn Lang.gb(l: Lang) -> str { l.pick("GB", "ГБ") }
+pub fn Lang.of_gb(l: Lang, n: str) -> str { l.out_of("$n ${l.gb()}") }
+
+/// `282 MB`, `8.0 GB`, `94 GB`.
+pub fn Lang.amount(l: Lang, mb: f64) -> str {
+    let small = l.pick("MB", "МБ")
+    if !(mb > 0.0) || mb >= 1.0e12 { return "0 $small" }
+    if mb < 999.5 { return "${(mb + 0.5).to_u64()} $small" }
+    let gb = mb / 1024.0
+    "${if gb >= 19.95 { "${(gb + 0.5).to_u64()}" } else { l.tenth(gb) }} ${l.gb()}"
+}
+
+pub fn Lang.disk(l: Lang, gb: f64) -> str { if gb >= 1000.0 { "${l.num(gb / 1024.0)} ${l.pick("TB", "ТБ")}" } else { "${l.num(gb)} ${l.gb()}" } }
+
+pub fn Lang.ms(l: Lang) -> str { l.pick("ms", "мс") }
+
+// Time
+
+pub fn Lang.seconds(l: Lang, s: u64) -> str { l.pick("${s}s", "$s с") }
+
+/// `40s`, `3m`, `1h 12m`, `2d 4h`.
+pub fn Lang.span(l: Lang, ms: i64) -> str {
+    let s: u64 = if ms <= 0 { 0 } else { ms.to_u64() / 1000 }
+    if s < 60 { return l.seconds(s) }
+    let m = s / 60
+    if m < 60 { return l.pick("${m}m", "$m мин") }
+    let h = m / 60
+    if h < 24 { return if m % 60 == 0 { l.pick("${h}h", "$h ч") } else { l.pick("${h}h ${m % 60}m", "$h ч ${m % 60} мин") } }
+    let d = h / 24
+    if h % 24 == 0 { l.pick("${d}d", "$d д") } else { l.pick("${d}d ${h % 24}h", "$d д ${h % 24} ч") }
+}
+
+/// The same with more care for short ones: `5.2s`, `24s`, `3m 08s`, `1h 12m`.
+pub fn Lang.lasted(l: Lang, ms: i64) -> str {
+    let x: i64 = if ms > 0 { ms } else { 0 }
+    if x < 9950 {
+        let t = "${x / 1000 + (if x % 1000 >= 950 { 1i64 } else { 0i64 })}${l.dot()}${((x % 1000 + 50) / 100) % 10}"
+        return l.pick("${t}s", "$t с")
+    }
+    let s = (x + 500) / 1000
+    if s < 60 { return l.seconds(s.to_u64()) }
+    if s < 3600 { return l.pick("${s / 60}m ${two(s % 60)}s", "${s / 60} мин ${two(s % 60)} с") }
+    l.span(x)
+}
+
+/// How a time in the past reads next to `now`.
+pub fn Lang.ago(l: Lang, now_ms: i64, then_ms: i64) -> str {
+    if then_ms <= 0 { return l.some_time() }
+    let d = if now_ms > then_ms { now_ms - then_ms } else { 0i64 }
+    if d < 5000 { l.pick("just now", "только что") } else { l.past(l.span(d)) }
+}
+
+priv fn Lang.past(l: Lang, time: str) -> str { l.pick("$time ago", "$time назад") }
+pub fn Lang.some_time(l: Lang) -> str { l.pick("time unknown", "неизвестно когда") }
+
+pub fn Lang.zoom(l: Lang, z: Zoom) -> str {
+    match z { .Ten => l.pick("10 min", "10 мин"), .Half => l.pick("30 min", "30 мин"), .Hour => l.pick("1 hour", "1 час") }
+}
+
+// The top of the window
+
+pub fn Lang.overview(l: Lang) -> str { l.pick("Overview", "Обзор") }
+pub fn Lang.map(l: Lang) -> str { l.pick("Map", "Карта") }
+pub fn Lang.to_light(l: Lang) -> str { l.pick("Light", "День") }
+pub fn Lang.to_dark(l: Lang) -> str { l.pick("Dark", "Ночь") }
+pub fn Lang.core_works(l: Lang) -> str { l.pick("core at work", "ядро работает") }
+pub fn Lang.core_idles(l: Lang) -> str { l.pick("booked but idle", "выдано, простаивает") }
+pub fn Lang.own_processes(l: Lang) -> str { l.pick("own processes", "свои процессы") }
+pub fn Lang.no_project(l: Lang) -> str { l.pick("no project", "без проекта") }
+pub fn Lang.retry_now(l: Lang) -> str { l.pick("Retry now", "Повторить сейчас") }
+pub fn Lang.gpus(l: Lang) -> str { l.pick("GPUs", "Видеокарты") }
+pub fn Lang.and_more(l: Lang, n: u64) -> str { l.pick("and $n more", "и ещё $n") }
+pub fn Lang.got_it(l: Lang) -> str { l.pick("OK", "Понятно") }
+
+pub fn Lang.stop_title(l: Lang) -> str { l.pick("Stop this task?", "Остановить задачу?") }
+pub fn Lang.stop_text(l: Lang, what: str, who: str, machine: str) -> str {
+    l.pick("$what. Started: $who. Runs on $machine. Whatever it has not saved will be lost.", "$what. Запустил $who, идёт на $machine. Всё, что она не успела сохранить, пропадёт.")
+}
+pub fn Lang.stop_no(l: Lang) -> str { l.pick("Keep it running", "Не трогать") }
+pub fn Lang.stop(l: Lang) -> str { l.pick("Stop", "Остановить") }
+
+// The numbers of the fleet
+
+pub fn Lang.cores_used(l: Lang, stale: bool) -> str { if stale { l.pick("Cores were in use", "Было загружено ядер") } else { l.pick("Cores in use", "Загружено ядер") } }
+pub fn Lang.machines_up(l: Lang, up: u64, all: u64) -> str { l.pick("$up of $all machines answer", "отвечают $up из $all машин") }
+pub fn Lang.machines_up_short(l: Lang, up: u64, all: u64) -> str { l.pick("$up of $all machines", "$up из $all машин") }
+pub fn Lang.memory_used(l: Lang, stale: bool) -> str { if stale { l.pick("Memory was in use", "Было занято памяти") } else { l.pick("Memory in use", "Занято памяти") } }
+pub fn Lang.disk_used(l: Lang, used: u64, all: u64) -> str { l.pick("disk $used of $all GB", "диск $used из $all ГБ") }
+pub fn Lang.disk_share(l: Lang, percent: u64) -> str { "${l.pick("disk", "диск")} ${l.percent(percent)}" }
+pub fn Lang.free_title(l: Lang) -> str { l.pick("Free for tasks", "Свободно для задач") }
+pub fn Lang.booked_and_spare(l: Lang, gb: str, spare: str) -> str { l.pick("$gb GB booked, spares add $spare", "обещано $gb ГБ, на запасных ещё $spare") }
+pub fn Lang.on_spares(l: Lang, spare: str) -> str { l.pick("spares add $spare", "на запасных ещё $spare") }
+pub fn Lang.booked_by_jobs(l: Lang, gb: str) -> str { l.pick("$gb GB booked by tasks", "обещано задачам $gb ГБ") }
+pub fn Lang.booked(l: Lang, gb: str) -> str { l.pick("$gb GB booked", "обещано $gb ГБ") }
+pub fn Lang.spare_short(l: Lang, spare: str) -> str { l.pick("spare $spare", "запас $spare") }
+pub fn Lang.no_servers_yet(l: Lang) -> str { l.pick("no servers for tasks yet", "серверов для задач пока нет") }
+pub fn Lang.no_server_open(l: Lang) -> str { l.pick("no server takes tasks now", "ни один сервер не берёт задачи") }
+pub fn Lang.no_servers(l: Lang) -> str { l.pick("no servers", "серверов нет") }
+pub fn Lang.jobs_running(l: Lang, stale: bool) -> str { if stale { l.pick("Tasks were running", "Шли задачи") } else { l.pick("Tasks running", "Идут задачи") } }
+pub fn Lang.jobs_lost(l: Lang, n: u64) -> str { l.pick("and $n out of reach", "и ещё $n без связи") }
+pub fn Lang.jobs_lost_short(l: Lang, n: u64) -> str { l.pick("+$n out of reach", "+$n без связи") }
+pub fn Lang.jobs_took(l: Lang, cores: str, used: str) -> str { l.pick("$cores booked, $used busy", "взяли $cores, грузят $used") }
+pub fn Lang.jobs_use(l: Lang, used: str) -> str { l.pick("$used busy", "грузят $used") }
+pub fn Lang.queue_title(l: Lang) -> str { l.pick("Waiting in line", "В очереди") }
+pub fn Lang.needs(l: Lang, cores: str) -> str { l.pick("needs $cores", "нужно $cores") }
+pub fn Lang.last_hour(l: Lang) -> str { l.pick("Last hour", "За последний час") }
+pub fn Lang.with_errors(l: Lang, n: u64) -> str { if n > 0 { l.pick("$n failed", "$n с ошибкой") } else { l.pick("none failed", "без ошибок") } }
+pub fn Lang.usually(l: Lang, errors: str, time: str) -> str { l.pick("$errors, usually $time", "$errors, обычно $time") }
+
+// What is wrong
+
+pub fn Lang.one_problem(l: Lang) -> str { l.pick("Problem", "Есть проблема") }
+pub fn Lang.problems(l: Lang, n: u64) -> str { l.pick("$n problems", "Есть проблемы: $n") }
+pub fn Lang.is_silent(l: Lang, name: str, since: str) -> str { l.pick("$name has been $since", "$name $since") }
+pub fn Lang.refuses(l: Lang, name: str) -> str { l.pick("$name does not let this Mac in", "$name не пускает этот мак") }
+pub fn Lang.no_answer(l: Lang, name: str) -> str { l.pick("$name does not answer", "$name не отвечает") }
+pub fn Lang.is_overloaded(l: Lang, name: str) -> str { l.pick("$name is overloaded", "$name перегружена") }
+pub fn Lang.disk_ends(l: Lang, name: str) -> str { l.pick("$name is running out of disk", "на $name кончается диск") }
+pub fn Lang.memory_ends(l: Lang, name: str) -> str { l.pick("$name is running out of memory", "на $name кончается память") }
+pub fn Lang.is_gone(l: Lang, name: str) -> str { l.pick("$name is gone from the list", "$name пропала из списка") }
+pub fn Lang.long_waits(l: Lang, n: u64) -> str {
+    l.pick("$n ${many_of(n, "task has", "tasks have")} waited for room for over 10 minutes", "$n ${plural(n, "задача ждёт", "задачи ждут", "задач ждут")} места дольше 10 минут")
+}
+
+/// Why a machine is out of reach, when the badge doesn't say it all: a sentence and a space.
+pub fn Lang.reason(l: Lang, code: str) -> str {
+    match code {
+        "denied" => l.pick("The server does not let this Mac in. ", "Сервер не пускает этот мак. ")
+        "busy" => l.pick("Its own services need the room. ", "Живым сервисам тесно. ")
+        "silent" => l.pick("This Mac reports nothing: check the Berth app on it. ", "Мак о себе не сообщает: проверьте на нём приложение Berth. ")
+        "asleep" => l.pick("This Mac is asleep or off. ", "Мак спит или выключен. ")
+        _ => ""
+    }
+}
+pub fn Lang.last_answer(l: Lang, ago: str) -> str { l.pick("Last answer $ago", "Последний ответ $ago") }
+pub fn Lang.last_answer_unknown(l: Lang) -> str { l.pick("Nobody knows when it last answered", "Когда отвечала, неизвестно") }
+pub fn Lang.was_running(l: Lang, first: str, more: u64) -> str {
+    if more > 0 { l.pick("Was running: $first and $more more", "Тогда шло: $first и ещё $more") } else { l.pick("Was running: $first", "Тогда шло: $first") }
+}
+pub fn Lang.had_no_jobs(l: Lang) -> str { l.pick("It had no tasks then", "Задач тогда не было") }
+pub fn Lang.had_unknown(l: Lang) -> str { l.pick("What it was running is unknown", "Что на ней шло, неизвестно") }
+
+/// What went wrong with the program `berth`: a title and a few words.
+pub fn Lang.trouble(l: Lang, t: Trouble, path: str) -> (str, str) {
+    match t {
+        .Missing => (l.pick("The berth program was not found", "Не нашёл программу berth"), l.pick("Looked here: $path", "Искал здесь: $path"))
+        .Barred => (l.pick("The berth program does not start", "Не смог запустить berth"), "${l.does_not_start()}: $path")
+        .Ended { code, note } => {
+            let said = clean(note, 200)
+            (l.pick("The berth program has quit", "Программа berth закрылась"), if said.is_empty() { l.pick("$code, no explanation", "$code, без объяснения") } else { "$code: $said" })
+        }
+        .Silent => (l.pick("The berth program does not answer", "Программа berth не отвечает"), l.pick("It has started but says nothing", "Она запустилась, но молчит"))
+        .Garbled => (l.pick("The answer of berth makes no sense", "Не понял ответ berth"), l.pick("It is not what this app expects", "Пришло не то, чего ждёт это приложение"))
+        .Newer => (l.pick("The berth program is newer than this app", "Программа berth новее приложения"), l.pick("Update the Berth app: numbers may mean something else in the new version", "Обновите приложение Berth: в новой версии цифры могут значить другое"))
+    }
+}
+pub fn Lang.does_not_start(l: Lang) -> str { l.pick("The file is there but does not start", "Файл есть, но не запускается") }
+pub fn Lang.exit(l: Lang, e: std.sys.Exit) -> str {
+    match e {
+        .Code(c) => l.pick("Exit code $c", "Код $c")
+        .Signal(s) => l.pick("Signal $s", "Сигнал $s")
+        .Unknown => l.pick("Exit code unknown", "Код неизвестен")
+    }
+}
+pub fn Lang.stale_title(l: Lang) -> str { l.pick("Old data", "Данные устарели") }
+pub fn Lang.stale_text(l: Lang, age: str) -> str { l.pick("The last answer came $age ago.", "Последний ответ был $age назад.") }
+pub fn Lang.trying(l: Lang) -> str { l.pick("Trying again…", "Пробую ещё раз…") }
+pub fn Lang.next_try(l: Lang, s: u64) -> str { l.pick("Next try in ${s}s", "Повторю через $s с") }
+pub fn Lang.repeating(l: Lang) -> str { l.pick("Starting again…", "Повторяю…") }
+
+// Before the first answer
+
+pub fn Lang.first_wait(l: Lang) -> str { l.pick("Waiting for the first answer…", "Жду первый ответ…") }
+pub fn Lang.first_wait_note(l: Lang) -> str { l.pick("It usually takes a few seconds", "Обычно это занимает несколько секунд") }
+pub fn Lang.no_answer_for(l: Lang, time: str) -> str { l.pick("berth has not answered for $time", "berth не отвечает уже $time") }
+pub fn Lang.run_by_hand(l: Lang) -> str { l.pick("Run it in Terminal: macOS may be waiting for your permission", "Запустите его в Терминале: возможно, macOS ждёт вашего разрешения") }
+pub fn Lang.no_data(l: Lang) -> str { l.pick("No data", "Нет данных") }
+
+// Who and where
+
+/// Where a job was started: another machine, or the server it runs on.
+pub fn Lang.from(l: Lang, name: str) -> str { l.pick("from $name", "с $name") }
+pub fn Lang.from_itself(l: Lang, name: str) -> str { if name.is_empty() { l.pick("on the server itself", "с самого сервера") } else { l.pick("on $name itself", "с самого $name") } }
+pub fn Lang.on(l: Lang, name: str) -> str { l.pick("on $name", "на $name") }
+
+pub fn Lang.role(l: Lang, r: Role) -> str {
+    match r {
+        .Server => l.pick("server", "сервер")
+        .Spare => l.pick("spare", "запасной")
+        .Watched => l.pick("watched", "наблюдение")
+        .Mac => l.pick("Mac", "мак")
+        .Away => l.pick("offline", "не в сети")
+        .Leaving => l.pick("drained", "выведена")
+    }
+}
+pub fn Lang.no_access(l: Lang) -> str { l.pick("no access", "нет доступа") }
+pub fn Lang.no_link(l: Lang) -> str { l.pick("no link", "нет связи") }
+pub fn Lang.overloaded(l: Lang) -> str { l.pick("overloaded", "перегружена") }
+pub fn Lang.gone(l: Lang) -> str { l.pick("gone", "пропала") }
+pub fn Lang.silent(l: Lang) -> str { l.pick("silent", "молчит") }
+pub fn Lang.silent_since(l: Lang, clock: str) -> str { l.pick("silent since $clock", "молчит с $clock") }
+pub fn Lang.silent_for(l: Lang, time: str) -> str { l.pick("silent for $time", "молчит $time") }
+
+// The lanes
+
+pub fn Lang.side_load(l: Lang) -> str { l.pick("load", "загрузка") }
+pub fn Lang.side_memory(l: Lang) -> str { l.pick("memory", "память") }
+pub fn Lang.side_disk(l: Lang) -> str { l.pick("disk", "диск") }
+pub fn Lang.side_ping(l: Lang) -> str { l.pick("ping", "отклик") }
+pub fn Lang.side_booked(l: Lang) -> str { l.pick("booked", "обещано") }
+pub fn Lang.side_free(l: Lang) -> str { l.pick("free", "свободно") }
+pub fn Lang.cores_unrecorded(l: Lang) -> str { l.pick("cores not recorded", "ядра не записаны") }
+pub fn Lang.reboot(l: Lang) -> str { l.pick("reboot", "перезагрузка") }
+pub fn Lang.core(l: Lang, n: u64) -> str { l.pick("core $n", "ядро $n") }
+pub fn Lang.cores_unknown(l: Lang) -> str { l.pick("cores unknown", "ядра неизвестны") }
+pub fn Lang.load_unrecorded(l: Lang) -> str { l.pick("load not recorded", "загрузка не записана") }
+pub fn Lang.system(l: Lang) -> str { l.pick("system", "система") }
+pub fn Lang.no_record(l: Lang) -> str { l.pick("no record", "записи нет") }
+
+/// How a job ended, in a word or two.
+pub fn Lang.ended(l: Lang, result: str, code: i64, crashed: bool) -> str {
+    match result {
+        "failed" => if crashed { l.pick("crash", "падение") } else { l.pick("exit $code", "код $code") }
+        "oom" => l.pick("exit $code", "код $code")
+        "stopped" => l.pick("stopped", "стоп")
+        "timeout" => l.pick("timed out", "время")
+        "evicted" => l.pick("evicted", "снята")
+        "ok" => l.pick("exit 0", "код 0")
+        _ => l.pick("cut off", "обрыв")
+    }
+}
+pub fn Lang.error(l: Lang) -> str { l.pick("error", "ошибка") }
+pub fn Lang.holds(l: Lang) -> str { l.pick("holding", "держит") }
+pub fn Lang.starting(l: Lang) -> str { l.pick("starting", "готовится") }
+
+// The lower part: lists
+
+pub fn Lang.list_now(l: Lang) -> str { l.pick("Running", "Идут") }
+pub fn Lang.list_now_empty(l: Lang) -> str { l.pick("Nothing is running", "Сейчас ничего не идёт") }
+pub fn Lang.list_queue(l: Lang) -> str { l.pick("Waiting for room", "Ждут места") }
+pub fn Lang.list_queue_empty(l: Lang) -> str { l.pick("Nothing is waiting", "Очереди нет") }
+pub fn Lang.list_past(l: Lang) -> str { l.pick("Finished", "Закончились") }
+pub fn Lang.list_past_empty(l: Lang) -> str { l.pick("Finished tasks will show up here", "Здесь появятся законченные задачи") }
+pub fn Lang.no_jobs_here(l: Lang) -> str { l.pick("No tasks on it now", "Задач на ней сейчас нет") }
+pub fn Lang.holds_place(l: Lang) -> str { l.pick("holds its place", "держит место") }
+pub fn Lang.waits(l: Lang, time: str) -> str { if time.is_empty() { l.pick("waiting", "ждёт") } else { l.pick("waiting $time", "ждёт $time") } }
+
+// The lower part: buttons
+
+pub fn Lang.stopping(l: Lang) -> str { l.pick("Stopping…", "Останавливаю…") }
+pub fn Lang.drain(l: Lang) -> str { l.pick("Take no new tasks", "Убрать из работы") }
+pub fn Lang.draining(l: Lang) -> str { l.pick("Closing it for tasks…", "Убираю…") }
+pub fn Lang.undrain(l: Lang) -> str { l.pick("Take tasks again", "Вернуть в работу") }
+pub fn Lang.undraining(l: Lang) -> str { l.pick("Opening it for tasks…", "Возвращаю…") }
+pub fn Lang.forget(l: Lang) -> str { l.pick("Do not show again", "Больше не показывать") }
+pub fn Lang.browse_log(l: Lang) -> str { l.pick("Scroll", "Листать") }
+pub fn Lang.follow_log(l: Lang) -> str { l.pick("To the end", "К концу") }
+pub fn Lang.small_log(l: Lang) -> str { l.pick("Smaller log", "Свернуть лог") }
+pub fn Lang.whole_log(l: Lang) -> str { l.pick("Full log", "Весь лог") }
+pub fn Lang.close(l: Lang) -> str { l.pick("Close", "Закрыть") }
+pub fn Lang.terminal(l: Lang) -> str { l.pick("Terminal", "Терминал") }
+pub fn Lang.click_to_copy(l: Lang) -> str { l.pick("Click to copy", "Нажмите, чтобы скопировать") }
+pub fn Lang.copied(l: Lang) -> str { l.pick("Copied", "Скопировано") }
+
+// The lower part: names of facts
+
+pub fn Lang.who(l: Lang) -> str { l.pick("Who", "Кто") }
+pub fn Lang.project(l: Lang) -> str { l.pick("Project", "Проект") }
+pub fn Lang.cores_title(l: Lang) -> str { l.pick("Cores", "Ядра") }
+pub fn Lang.load(l: Lang) -> str { l.pick("Load", "Загрузка") }
+pub fn Lang.memory(l: Lang) -> str { l.pick("Memory", "Память") }
+pub fn Lang.disk_title(l: Lang) -> str { l.pick("Disk", "Диск") }
+pub fn Lang.began(l: Lang) -> str { l.pick("Started", "Начало") }
+pub fn Lang.since(l: Lang) -> str { l.pick("Since", "Начало") }
+pub fn Lang.finished(l: Lang) -> str { l.pick("Finished", "Конец") }
+pub fn Lang.kept_until(l: Lang) -> str { l.pick("Kept until", "Бронь до") }
+pub fn Lang.more_time(l: Lang, time: str) -> str { l.pick("$time left", "ещё $time") }
+pub fn Lang.in_memory(l: Lang) -> str { l.pick(", in memory", ", в памяти") }
+pub fn Lang.peak(l: Lang, limit: str) -> str { l.pick("peak, limit $limit", "пик, лимит $limit") }
+pub fn Lang.limit(l: Lang, limit: str) -> str { l.pick("limit $limit", "лимит $limit") }
+pub fn Lang.took(l: Lang, time: str) -> str { l.pick("took $time", "за $time") }
+pub fn Lang.core_seconds(l: Lang) -> str { l.pick("core-seconds", "ядро·с") }
+pub fn Lang.disk_system(l: Lang) -> str { l.pick("GB system", "ГБ система") }
+pub fn Lang.disk_caches(l: Lang) -> str { l.pick("GB caches, images", "ГБ кэши и образы") }
+pub fn Lang.disk_jobs(l: Lang) -> str { l.pick("GB task files", "ГБ файлы задач") }
+pub fn Lang.booked_title(l: Lang) -> str { l.pick("Booked", "Обещано") }
+pub fn Lang.free(l: Lang) -> str { l.pick("Free", "Свободно") }
+pub fn Lang.ping(l: Lang) -> str { l.pick("Ping", "Отклик") }
+pub fn Lang.up_title(l: Lang) -> str { l.pick("Up", "Работает") }
+pub fn Lang.since_clock(l: Lang, clock: str) -> str { l.pick("since $clock", "с $clock") }
+pub fn Lang.needed(l: Lang) -> str { l.pick("needed", "нужно") }
+pub fn Lang.fits(l: Lang) -> str { l.pick("Fits on", "Подходят") }
+
+// The lower part: a job
+
+pub fn Lang.runs(l: Lang, time: str) -> str { l.pick("running $time", "идёт $time") }
+pub fn Lang.waits_command(l: Lang) -> str { l.pick("waits for a command", "ждёт команду") }
+pub fn Lang.leaving(l: Lang) -> str { l.pick("being removed", "убирается") }
+pub fn Lang.state_unknown(l: Lang) -> str { l.pick("state unknown", "состояние неизвестно") }
+pub fn Lang.job_over(l: Lang) -> str { l.pick("finished", "закончилась") }
+pub fn Lang.job_lost(l: Lang, ago: str) -> str { l.pick("no link, last answer $ago", "нет связи, последний ответ $ago") }
+pub fn Lang.holds_without(l: Lang) -> str { l.pick("holds its place without a command", "держит место без команды") }
+pub fn Lang.no_processes(l: Lang) -> str { l.pick("No processes.", "Процессов нет.") }
+pub fn Lang.no_table(l: Lang) -> str { l.pick("No table of processes: only a newer Berth agent sends it.", "Таблицы процессов нет: её присылает новый агент Berth.") }
+pub fn Lang.wait_table(l: Lang) -> str { l.pick("Waiting for the list of processes…", "Жду список процессов…") }
+pub fn Lang.column_core(l: Lang) -> str { l.pick("Core", "Ядро") }
+pub fn Lang.column_time(l: Lang) -> str { l.pick("Time", "Время") }
+pub fn Lang.column_process(l: Lang) -> str { l.pick("Process", "Процесс") }
+pub fn Lang.log_opening(l: Lang) -> str { l.pick("Opening the log…", "Открываю лог…") }
+pub fn Lang.log_empty(l: Lang) -> str { l.pick("Nothing printed yet.", "Пока ничего не напечатала.") }
+pub fn Lang.log_cut(l: Lang) -> str { l.pick("Only the last lines are shown", "Показаны последние строки") }
+pub fn Lang.log_none(l: Lang) -> str { l.pick("The task printed nothing.", "Задача ничего не напечатала.") }
+pub fn Lang.log_failed(l: Lang) -> str { l.pick("The log could not be opened", "Не удалось открыть лог") }
+
+/// The same as `ended`, in more words.
+pub fn Lang.result(l: Lang, result: str, code: i64, crashed: bool) -> str {
+    let short = l.ended(result, code, crashed)
+    match result {
+        "ok" => l.pick("done, $short", "готово, $short")
+        "failed" => if crashed { l.pick("a program inside crashed, exit $code", "упала программа внутри, код $code") } else { l.pick("failed, $short", "ошибка, $short") }
+        "oom" => l.pick("out of memory, $short", "не хватило памяти, $short")
+        "stopped" => if code != 0 { l.pick("stopped, exit $code", "остановлена, код $code") } else { l.pick("stopped", "остановлена") }
+        "timeout" => l.pick("ran out of time", "вышло время")
+        "evicted" => l.pick("evicted for the services of the server", "снята ради живых сервисов")
+        "client-lost" => l.pick("whoever started it is gone", "запустивший пропал")
+        "lost" => l.pick("cut off", "оборвалась")
+        _ => l.pick("nobody knows how it ended", "чем кончилась, неизвестно")
+    }
+}
+pub fn Lang.over_at(l: Lang, clock: str) -> str { l.pick("The task finished at $clock, its processes are gone.", "Задача закончилась в $clock, процессов больше нет.") }
+pub fn Lang.crash_note(l: Lang, what: str) -> str { l.pick("A program inside crashed ($what): the test may not be to blame.", "Внутри упала программа ($what): может быть, дело не в тесте.") }
+pub fn Lang.oom_note(l: Lang, limit: str) -> str { l.pick("The Linux kernel killed it: it hit its limit of $limit.", "Ядро Linux убило её: она упёрлась в $limit.") }
+pub fn Lang.will_start(l: Lang) -> str { l.pick("The task will start as soon as there is room.", "Задача начнётся, как только освободится место.") }
+
+// The lower part: a machine
+
+pub fn Lang.only_watched(l: Lang) -> str { l.pick("Only watched: it never gets tasks", "Только наблюдение: задач сюда не дают") }
+pub fn Lang.mac_does(l: Lang) -> str { l.pick("Only light work runs here, heavy tasks go to the servers", "Здесь идут только лёгкие задачи, тяжёлые уходят на серверы") }
+pub fn Lang.is_pressed(l: Lang) -> str { l.pick("Its own services need the room, no new tasks", "Живым сервисам тесно, новых задач не берёт") }
+pub fn Lang.is_draining(l: Lang) -> str { l.pick("Takes no new tasks, finishes what runs", "Новых задач не берёт, начатое дорабатывает") }
+pub fn Lang.takes_jobs(l: Lang) -> str { l.pick("Takes tasks", "Берёт задачи") }
+pub fn Lang.gone_note(l: Lang, ago: str) -> str { l.pick("Last listed $ago, missing from the new answer of berth", "Была в списке $ago, в новом ответе berth её нет") }
+
+// Messages after a click
+
+pub fn Lang.odd_name(l: Lang) -> str { l.pick("berth gave an odd name, the command was not sent", "Странное имя в ответе berth, команду не отправляю") }
+pub fn Lang.already_over(l: Lang) -> str { l.pick("The task has already finished by itself", "Задача уже закончилась сама") }
+pub fn Lang.refused(l: Lang) -> str { l.pick("berth refused without a reason", "berth отказал без объяснения") }
+pub fn Lang.refused_why(l: Lang, command: str) -> str { l.pick("berth refused. To see why, run $command", "berth отказал. Почему, скажет команда $command") }
+pub fn Lang.odd_answer(l: Lang) -> str { l.pick("the answer of berth makes no sense", "berth ответил непонятно") }
+pub fn Lang.no_reply(l: Lang) -> str { l.pick("no answer in 20 seconds", "нет ответа за 20 секунд") }
+pub fn Lang.no_start(l: Lang) -> str { l.pick("the berth program does not start", "программа berth не запускается") }
+pub fn Lang.act_failed(l: Lang, verb: Verb, name: str) -> str {
+    match verb {
+        .Stop => l.pick("Could not stop $name", "Не удалось остановить $name")
+        .Drain => l.pick("Could not close $name for new tasks", "Не удалось убрать $name из работы")
+        .Undrain => l.pick("Could not open $name for tasks", "Не удалось вернуть $name в работу")
+    }
+}
+pub fn Lang.act_done(l: Lang, verb: Verb, name: str) -> str {
+    match verb {
+        .Stop => l.pick("Task $name is stopped", "Задача $name остановлена")
+        .Drain => l.pick("$name takes no new tasks and finishes what runs", "$name убрана из работы. Начатое доработает")
+        .Undrain => l.pick("$name takes tasks again", "$name снова в работе")
+    }
+}
+
+// The map
+
+pub fn Lang.ping_from(l: Lang, ms: u64, name: str) -> str { l.pick("$ms ms from ${if name.is_empty() { "this Mac" } else { name.clone() }}", "$ms мс от ${if name.is_empty() { "мака" } else { name.clone() }}") }
+pub fn Lang.map_booked(l: Lang, booked: f64, limit: f64) -> str { l.pick("${l.num(booked)} ${l.of_cores(limit)} booked", "обещано ${l.num(booked)} ${l.of_cores(limit)}") }
+pub fn Lang.more_wires(l: Lang, n: u64, others: bool) -> str { if others { l.pick("$n more", "ещё $n") } else { "$n" } }
+pub fn Lang.job_word(l: Lang, n: u64) -> str { l.pick(many_of(n, "task", "tasks"), plural(n, "задача", "задачи", "задач")) }
+pub fn Lang.wire_waits(l: Lang, n: u64) -> str { l.pick("waiting", if n == 1 { "ждёт" } else { "ждут" }) }
+pub fn Lang.no_jobs(l: Lang) -> str { l.pick("no tasks", "нет задач") }
+pub fn Lang.lends(l: Lang) -> str { l.pick("spare", "запас") }
+pub fn Lang.reports_nothing(l: Lang, n: u64) -> str { l.pick(many_of(n, "reports nothing", "report nothing"), if n == 1 { "о себе не сообщает" } else { "о себе не сообщают" }) }
+pub fn Lang.more_macs(l: Lang, n: u64) -> str { l.pick("$n more ${many_of(n, "Mac", "Macs")}", "Ещё $n ${plural(n, "мак", "мака", "маков")}") }
+pub fn Lang.boat_does(l: Lang) -> str { l.pick("optional cloud", "облако, по желанию") }
+pub fn Lang.runpod_does(l: Lang) -> str { l.pick("optional GPUs", "видеокарты, по желанию") }
+pub fn Lang.more_rented(l: Lang, n: u64) -> str { l.pick("$n more ${many_of(n, "machine", "machines")} rented", "взято ещё: $n ${plural(n, "машина", "машины", "машин")}") }
+pub fn Lang.show_all(l: Lang) -> str { l.pick("Show everything", "Показать всё") }
+pub fn Lang.tidy(l: Lang) -> str { l.pick("Arrange again", "Расставить заново") }
+
+// Rented GPUs
+
+pub fn Lang.gpu(l: Lang) -> str { l.pick("GPU", "видеокарта") }
+pub fn Lang.card_unknown(l: Lang) -> str { l.pick("card ?", "карта ?") }
+pub fn Lang.on_average(l: Lang, load: str) -> str { l.pick("$load on average", "в среднем $load") }
+pub fn Lang.watts(l: Lang, used: u64, limit: u64) -> str { if limit > 0 { l.pick("$used of $limit W", "$used из $limit Вт") } else { l.pick("$used W", "$used Вт") } }
+pub fn Lang.video_memory(l: Lang, gig: u64) -> str { if gig > 1 { l.pick("GPU memory, a cell is $gig GB", "Видеопамять, клетка — $gig ГБ") } else { l.pick("GPU memory", "Видеопамять") } }
+pub fn Lang.per_hour(l: Lang, price: str) -> str { l.pick("$price an hour", "$price в час") }
+pub fn Lang.price_unknown(l: Lang) -> str { l.pick("price unknown", "цена неизвестна") }
+pub fn Lang.unknown_price(l: Lang) -> str { l.pick("unknown", "неизвестна") }
+pub fn Lang.unknown_state(l: Lang) -> str { l.pick("unknown", "неизвестно") }
+pub fn Lang.unknown_owner(l: Lang) -> str { l.pick("nobody knows who took it", "кто взял, неизвестно") }
+/// `None` is a state that this version doesn't know.
+pub fn Lang.gpu_state(l: Lang, state: str) -> Option<str> {
+    match state {
+        "starting" => .Some(l.pick("starting", "запускается"))
+        "busy" => .Some(l.pick("busy", "работает"))
+        "idle" => .Some(l.pick("idle", "простаивает"))
+        "unguarded" => .Some(l.pick("guard is silent", "сторож молчит"))
+        "stopped" => .Some(l.pick("stopped", "остановлена"))
+        _ => .None
+    }
+}
+pub fn Lang.soon(l: Lang) -> str { l.pick("soon", "скоро") }
+pub fn Lang.overdue(l: Lang) -> str { l.pick("overdue", "срок вышел") }
+pub fn Lang.at_and_in(l: Lang, clock: str, time: str) -> str { l.pick("$clock, in $time", "$clock, через $time") }
+/// What the deadline depends on.
+pub fn Lang.gpu_rule(l: Lang, state: str) -> str {
+    match state {
+        "starting" => l.pick("If the machine is not up by then, berth deletes it.", "Если машина к этому времени не поднимется, berth её удалит.")
+        "stopped" => l.pick("The machine is stopped. berth will soon delete it with everything on it.", "Машина остановлена, berth её скоро удалит вместе со всем, что на ней лежит.")
+        "unguarded" => l.pick("The guard inside the machine is silent. The second one, on the Mac with the key, has to delete it in time.", "Сторож внутри машины молчит. Удалить её вовремя должен второй слой, на маке с ключом.")
+        "busy" => l.pick("The deadline moves while the machine is at work. After that it deletes itself with everything on it.", "Срок сдвигается, пока на машине видна работа. Потом она удалится сама, вместе со всем, что на ней лежит.")
+        "idle" => l.pick("It does no work and the clock is running. At the deadline the machine deletes itself with everything on it.", "Работы не видно, идёт отсчёт. В срок машина удалится сама, вместе со всем, что на ней лежит.")
+        _ => l.pick("This version of the app does not know such a state.", "Эта версия приложения не знает такого состояния машины.")
+    }
+}
+pub fn Lang.machines(l: Lang, n: u64) -> str { l.pick("$n ${many_of(n, "machine", "machines")}", "$n ${plural(n, "машина", "машины", "машин")}") }
+pub fn Lang.and_unpriced(l: Lang, n: u64) -> str { l.pick("and $n with an unknown price", "и $n с неизвестной ценой") }
+pub fn Lang.spent(l: Lang, sum: str) -> str { l.pick("$sum spent", "потрачено $sum") }
+pub fn Lang.spent_over(l: Lang, sum: str) -> str { l.pick("over $sum spent", "потрачено больше $sum") }
+pub fn Lang.idle_gpus(l: Lang, n: u64, all: u64) -> str { l.pick(if all == 1 { "idle" } else { "$n idle" }, if all == 1 { "простаивает" } else { "простаивает $n" }) }
+
+/// What `berth` warns about; `it` is the machine, if the warning names one.
+pub fn Lang.warning(l: Lang, code: str, it: str) -> str {
+    let which = if it.is_empty() { l.pick("a machine", "машина") } else { it.clone() }
+    match code {
+        "day" => l.pick("over $$25 went to GPUs in a day", "за сутки на видеокарты ушло больше $$25")
+        "balance" => l.pick("less than $$30 left at Runpod", "на счету Runpod меньше $$30")
+        "balance_old" => l.pick("the Runpod balance has been unknown for over 15 minutes", "баланс Runpod неизвестен больше 15 минут")
+        "trouble" => l.pick("no full picture of the machines for over 5 minutes, the numbers may be old", "больше 5 минут нет полной картины по машинам, цифры могут быть старыми")
+        "watch" => l.pick("the second guard, on the Mac with the key, is not running: only the one inside a machine notices that it is idle", "на маке с ключом не работает второй слой присмотра, простой ловит только сторож внутри машины")
+        "silent" => l.pick("$which: the guard inside is silent, only the second one is watching", "$which: сторож внутри молчит, следит только второй слой")
+        "old" => l.pick("$which was rented over a day ago and still costs money", "$which взята больше суток назад и всё ещё стоит денег")
+        "low_util" => l.pick("$which: the card has been under 10% busy for over 20 minutes and still costs money", "$which: карта больше 20 минут занята меньше чем на 10 %, а деньги идут")
+        "stray" => l.pick("Runpod has $which that is not in the book of berth and will not delete itself: check the Runpod console", "у Runpod есть $which не из книги berth, сама она не удалится: проверьте консоль Runpod")
+        "book" => l.pick("the book of machines cannot be read: there may be machines that are not shown here", "книга машин не читается: машины могут быть, даже если их здесь не видно")
+        _ => if it.is_empty() { l.pick("berth warns about something this app does not know: ask berth gpu list", "berth предупреждает о том, чего это приложение не знает: спросите berth gpu list") }
+            else { l.pick("$it: berth warns about something this app does not know", "$it: berth предупреждает о том, чего это приложение не знает") }
+    }
+}
+
+pub fn Lang.deleted_at(l: Lang, price: str, when: str) -> str { l.pick("$price, will be deleted: $when", "$price, удалится: $when") }
+pub fn Lang.unknown_who(l: Lang) -> str { l.pick("unknown", "неизвестно") }
+pub fn Lang.machine_title(l: Lang) -> str { l.pick("Machine", "Машина") }
+pub fn Lang.price_title(l: Lang) -> str { l.pick("Price", "Цена") }
+pub fn Lang.price_note(l: Lang) -> str { l.pick("an hour, no disk", "в час, без диска") }
+pub fn Lang.spent_title(l: Lang) -> str { l.pick("Spent", "Потрачено") }
+pub fn Lang.spent_note(l: Lang) -> str { l.pick("with the disk", "вместе с диском") }
+pub fn Lang.card_silent(l: Lang) -> str { l.pick("the card is silent", "карта не сообщает") }
+pub fn Lang.heat(l: Lang) -> str { l.pick("Heat", "Нагрев") }
+pub fn Lang.power(l: Lang) -> str { l.pick("Power", "Мощность") }
+pub fn Lang.rented(l: Lang) -> str { l.pick("Rented", "Взята") }
+pub fn Lang.held_until(l: Lang) -> str { l.pick("Held until", "Держат до") }
+pub fn Lang.answer(l: Lang) -> str { l.pick("Answer", "Ответ") }
+pub fn Lang.no_answer_yet(l: Lang) -> str { l.pick("none yet", "ещё не было") }
+pub fn Lang.image(l: Lang) -> str { l.pick("Image", "Образ") }
+pub fn Lang.card_price(l: Lang) -> str { l.pick("price an hour", "цена в час") }
+pub fn Lang.card_spent(l: Lang) -> str { l.pick("spent", "потрачено") }
+pub fn Lang.card_until(l: Lang) -> str { l.pick("deleted", "удалится") }
+pub fn Lang.gpu_odd_name(l: Lang) -> str { l.pick("The machine has an odd name, so there is no command here to delete it.", "У машины странное имя, поэтому команды для её удаления здесь нет.") }
+pub fn Lang.gpu_delete(l: Lang) -> str {
+    l.pick("Only this command in the terminal deletes it earlier; there is no button on purpose. Everything on the machine will be lost.", "Удалить раньше можно только из терминала этой командой, кнопки здесь нет нарочно. Всё, что лежит на машине, пропадёт.")
+}

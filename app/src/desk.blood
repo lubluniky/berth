@@ -1,0 +1,180 @@
+/// What `ui` 0.0.23 doesn't do on macOS: say which language the system speaks, whether it is dark, whether anyone can see the
+/// window (it's minimized, hidden, or fully covered), where the app's own files lie and how far two
+/// fingers were pinched; and remember a setting. All are plain questions to AppKit and to the user defaults of this app.
+namespace berthapp
+
+@derive(Copy)
+@repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+/// `NSApplicationOcclusionStateVisible`.
+priv const SEEN: u64 = 2
+
+pub extern service AppKit {
+    @objc_class("NSApplication") fn app_class() -> objc.ObjcClass
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass
+    @objc("sharedApplication") fn shared(cls: objc.ObjcClass) -> Obj
+    @objc("effectiveAppearance") fn appearance(app: Obj) -> Option<Obj>
+    @objc("name") fn name(appearance: Obj) -> Option<Obj>
+    @objc("stringWithUTF8String:") fn string(cls: objc.ObjcClass, text: std.ffi.CStr) -> Option<Obj>
+    @objc("containsString:") fn has(s: Obj, part: Obj) -> bool
+    @objc("occlusionState") fn occlusion(app: Obj) -> u64
+    @objc("mainWindow") fn main_window(app: Obj) -> Option<Obj>
+    @objc("contentView") fn content(window: Obj) -> Option<Obj>
+    @objc_class("NSMagnificationGestureRecognizer") fn pinch_class() -> objc.ObjcClass
+    @objc("new") fn make(cls: objc.ObjcClass) -> Option<Obj>
+    @objc("addGestureRecognizer:") fn attach(view: Obj, pinch: Obj)
+    @objc("magnification") fn magnification(pinch: Obj) -> f64
+    @objc("setMagnification:") fn set_magnification(pinch: Obj, x: f64)
+    @objc_class("NSUserDefaults") fn defaults_class() -> objc.ObjcClass
+    @objc("standardUserDefaults") fn standard(cls: objc.ObjcClass) -> Option<Obj>
+    @objc("alloc") fn alloc(cls: objc.ObjcClass) -> Obj
+    @objc("initWithSuiteName:") fn init_suite(raw: Obj, name: Obj) -> Option<Obj>
+    @objc("stringForKey:") fn get_string(d: Obj, key: Obj) -> Option<Obj>
+    @objc("setObject:forKey:") fn set_object(d: Obj, value: Obj, key: Obj)
+    @objc("synchronize") fn synchronize(d: Obj) -> bool
+    @objc("length") fn length(s: Obj) -> u64
+    @objc("UTF8String") fn utf8(s: Obj) -> Option<std.ffi.CStr>
+    @objc_class("NSBundle") fn bundle_class() -> objc.ObjcClass
+    @objc("mainBundle") fn main_bundle(cls: objc.ObjcClass) -> Option<Obj>
+    @objc("resourcePath") fn resources(bundle: Obj) -> Option<Obj>
+    @objc_class("NSLocale") fn locale_class() -> objc.ObjcClass
+    @objc("preferredLanguages") fn languages(cls: objc.ObjcClass) -> Option<Obj>
+    @objc("firstObject") fn first(list: Obj) -> Option<Obj>
+    @objc("bundleIdentifier") fn identifier(bundle: Obj) -> Option<Obj>
+}
+
+@derive(Copy, Eq)
+pub struct Desk {
+    pub light: bool
+    pub seen: bool
+}
+
+/// Asks AppKit. Main thread only, like everything in this app.
+pub fn look() -> Desk needs { AppKit, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let app = AppKit.shared(AppKit.app_class())
+        let dark = false
+        if AppKit.appearance(app) is .Some(ap) {
+            if AppKit.name(ap) is .Some(n) {
+                if AppKit.string(AppKit.string_class(), c"Dark") is .Some(part) { dark = AppKit.has(n, part) }
+            }
+        }
+        Desk { light: !dark, seen: (AppKit.occlusion(app) & SEEN) != 0 }
+    }
+}
+
+/// The folder inside the app where its fonts lie, or nothing outside of a bundle.
+pub fn resources_path() -> str needs { AppKit, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let b = if AppKit.main_bundle(AppKit.bundle_class()) is .Some(b) { b } else { return "" }
+        if AppKit.resources(b) is .Some(p) { text_of(p) } else { "" }
+    }
+}
+
+/// What macOS calls this app, or nothing outside of a bundle.
+pub fn bundle_id() -> str needs { AppKit, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let b = if AppKit.main_bundle(AppKit.bundle_class()) is .Some(b) { b } else { return "" }
+        if AppKit.identifier(b) is .Some(p) { text_of(p) } else { "" }
+    }
+}
+
+/// The first of the languages that the owner has put in order in System Settings, for all apps or
+/// for this one: `en-US`.
+pub fn system_language() -> str needs { AppKit, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let all = if AppKit.languages(AppKit.locale_class()) is .Some(l) { l } else { return "" }
+        if AppKit.first(all) is .Some(tag) { text_of(tag) } else { "" }
+    }
+}
+
+/// The text of an `NSString`.
+priv fn text_of(s: Obj) -> str needs { AppKit } {
+    let c = if AppKit.utf8(s) is .Some(c) { c } else { return "" }
+    try { c.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// Two fingers on the trackpad. AppKit delivers the gesture to a recognizer of its own, and the
+/// app asks it once a turn, so no callback is needed. Its events end the wait of the loop, as all
+/// events do: there is a turn for every step of the fingers.
+@derive(Copy)
+pub struct Pinch { priv got: Option<Obj> }
+
+pub fn Pinch.none() -> Pinch { Pinch { got: .None } }
+
+/// How much the fingers have scaled since the last question: 1 is not at all.
+pub fn Pinch.take(mut p: Pinch) -> f32 needs { AppKit, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        if p.got is .None {
+            if AppKit.main_window(AppKit.shared(AppKit.app_class())) is .Some(w) {
+                if AppKit.content(w) is .Some(view) {
+                    if AppKit.make(AppKit.pinch_class()) is .Some(r) {
+                        AppKit.attach(view, r)
+                        p.got = .Some(r)
+                    }
+                }
+            }
+        }
+        let by = 1.0f32
+        if p.got is .Some(r) {
+            let m = AppKit.magnification(r)
+            if m != 0.0 {
+                AppKit.set_magnification(r, 0.0)
+                by = std.f32.clamp(1.0 + m.to_f32(), 0.5, 2.0)
+            }
+        }
+        by
+    }
+}
+
+/// The settings of this app, or a separate set of them called `suite`.
+@derive(Copy)
+pub struct Settings { priv store: Option<Obj> }
+
+/// A longer value isn't ours.
+priv const SETTING_MAX: u64 = 262_144
+
+pub fn Settings.none() -> Settings { Settings { store: .None } }
+
+pub fn Settings.open(suite: str) -> Settings needs { AppKit, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        if suite.is_empty() { return Settings { store: AppKit.standard(AppKit.defaults_class()) } }
+        let store: Option<Obj> = match ns_string(suite) {
+            .Some(name) => AppKit.init_suite(AppKit.alloc(AppKit.defaults_class()), name)
+            .None => .None
+        }
+        Settings { store }
+    }
+}
+
+priv fn ns_string(s: str) -> Option<Obj> needs { AppKit } {
+    provide { std.mem.Arena } {
+        let c = try { std.ffi.CStr.from_str(s)? } catch { std.Malformed { .. } => return .None }
+        AppKit.string(AppKit.string_class(), c)
+    }
+}
+
+/// The text under `key`, or an empty one: nothing there, not a text, or too long.
+pub fn Settings.read(s: Settings, key: str) -> str needs { AppKit, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let d = if s.store is .Some(d) { d } else { return "" }
+        let k = if ns_string(key) is .Some(k) { k } else { return "" }
+        let v = if AppKit.get_string(d, k) is .Some(v) { v } else { return "" }
+        if AppKit.length(v) > SETTING_MAX { return "" }
+        text_of(v)
+    }
+}
+
+pub fn Settings.write(s: Settings, key: str, value: str) needs { AppKit, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        if s.store is .Some(d) {
+            if ns_string(key) is .Some(k) {
+                if ns_string(value) is .Some(v) {
+                    AppKit.set_object(d, v, k)
+                    let _ = AppKit.synchronize(d)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,170 @@
+/// Clicks with a mouse on what is really laid out, the way the owner does.
+namespace berthapp
+
+priv struct Bench {
+    app: App
+    scene: ui.Scene<Msg>
+    shell: ui.FakeShell = ui.FakeShell {}
+}
+
+priv fn paint(a: App, mut v: ui.View<Msg>) { draw(screen(a), a.feed.tracks, mut v) }
+priv fn react(mut a: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    a.on(move m)
+    cmds
+}
+
+priv fn Bench.show(mut b: Bench) {
+    b.scene.invalidate()
+    let _ = b.scene.step_with(b.app, mut b.shell, ui.OutlineText {}, paint)
+}
+
+priv fn bench(move app: App) -> Bench {
+    let b = Bench { app: move app, scene: ui.Scene.open<Msg>(4096, 1180.0, 800.0) }
+    b.scene.prefer(.Instant)
+    b.show()
+    b
+}
+
+/// Moves the pointer to `x`, `y` and clicks.
+priv fn Bench.tap(mut b: Bench, x: f32, y: f32) {
+    b.scene.input_with(mut b.app, .Move { x, y }, paint, react)
+    b.scene.input_with(mut b.app, .Down { x, y }, paint, react)
+    b.scene.input_with(mut b.app, .Up { x, y }, paint, react)
+    b.show()
+}
+
+/// False when there's nothing to click.
+priv fn Bench.click(mut b: Bench, id: ui.Id) -> bool {
+    let r = if b.scene.rect_of(id) is .Some(r) { r } else { return false }
+    b.tap(r.x + r.w * 0.5, r.y + r.h * 0.5)
+    true
+}
+
+priv fn main_id() -> ui.Id { ui.Id.root().child("root").child("main") }
+priv fn head_id() -> ui.Id { main_id().child("low").child("head") }
+priv fn yes() -> ui.Id { ui.Id.root().child("root").child("ask").child("center").child("middle").child("panel").child("buttons").child("yes") }
+priv fn field() -> ui.Id { main_id().child("upper").child("trace").child("lanes").child("field") }
+
+test "stopping a job takes a click on its lane, a click on the button and a yes" {
+    let b = bench(app_with([server("bear", "online")], [job("bear-1")]))
+    let r = if b.scene.rect_of(field()) is .Some(r) { r } else { assert false; return }
+    let t = if screen(b.app).trace is .Some(t) { t.clone() } else { return }
+    let x = GUT + t.scale(1180.0 - GUT - GUT_RIGHT).x(NOW - 90_000)
+    b.tap(r.x + x, r.y + LANE_H * 2.5)
+    assert b.app.chosen() == "bear-1"
+    assert std.mem.take(mut b.app.orders) == [Order.Log { id: "bear-1", follow: true }, Order.Procs("bear-1")]
+    assert b.click(head_id().child("stop")) && b.app.asking == "bear-1" && b.app.orders.is_empty()
+    // The question covers the window: what is under it does nothing.
+    b.tap(r.x + 40.0, r.y + 5.0)
+    assert b.app.orders.is_empty() && b.app.asking.is_empty() && b.app.chosen() == "bear-1"
+    assert b.click(head_id().child("stop")) && b.click(yes())
+    assert b.app.orders == [Order.Act { verb: .Stop, target: "bear-1" }] && b.app.asking.is_empty()
+}
+
+test "a machine is chosen by its name, leaves work and comes back" {
+    let b = bench(app_with([server("bear", "online"), server("fox", "draining")], []))
+    let r = if b.scene.rect_of(field()) is .Some(r) { r } else { assert false; return }
+    b.tap(r.x + 40.0, r.y + 15.0)
+    assert b.app.spot == Spot.Machine("bear") && b.click(head_id().child("drain"))
+    assert std.mem.take(mut b.app.orders) == [Order.Act { verb: .Drain, target: "bear" }]
+    b.app.acted(b"{\"ok\":true}", "")
+    b.app.on(.PickMachine("fox"))
+    b.show()
+    assert b.click(head_id().child("undrain")) && b.app.orders == [Order.Act { verb: .Undrain, target: "fox" }]
+}
+
+test "the pointer over the lanes is told, and leaves no trace when it goes" {
+    let b = bench(app_with([server("bear", "online")], [job("bear-1")]))
+    let r = if b.scene.rect_of(field()) is .Some(r) { r } else { assert false; return }
+    b.scene.input_with(mut b.app, .Move { x: r.x + 600.0, y: r.y + LANE_H * 3.5 }, paint, react)
+    assert if b.app.hover is .Some(h) { (h.x - 600.0).abs() < 1.0 && (h.y - LANE_H * 3.5).abs() < 1.0 } else { false }
+    b.show()
+    b.scene.input_with(mut b.app, .Move { x: 600.0, y: 790.0 }, paint, react)
+    assert b.app.hover is .None
+}
+
+test "the tabs, the scale and the light are switched by hand" {
+    let b = bench(app_with([server("bear", "online"), mac("desk", true)], [job("bear-1")]))
+    let zoom = main_id().child("upper").child("trace").child("axis")
+    assert b.scene.rect_of(zoom) is .Some(_)
+    let top = main_id().child("top")
+    assert b.click(top.child("map").child("b")) && b.app.map.look == Look.Map
+    assert b.scene.rect_of(field()) is .None && b.scene.rect_of(main_id().child("upper").child("map")) is .Some(_)
+    assert b.click(top.child("light")) && b.app.light
+    assert b.click(top.child("overview").child("b")) && b.app.map.look == Look.Overview
+}
+
+test "the drawn map takes the mouse: a drag, a click on a core, the buttons" {
+    let b = bench(app_with([mac("desk", true), server("bear", "online")], [job("bear-1")]))
+    b.app.on(.Show(.Map))
+    b.show()
+    let map = main_id().child("upper").child("map")
+    let r = if b.scene.rect_of(map) is .Some(r) { r } else { assert false; return }
+    let m = if screen(b.app).map is .Some(m) { m.clone() } else { return }
+    let n = m.chips[1].rect
+    let cam = eyes(m, r.w, r.h)
+    let core = cam.to_view(ui.canvas.Pt.new(n.x + CHIP_PAD + CORE_STEP + 10.0, n.y + CORES_Y + 10.0))
+    b.tap(r.x + core.x, r.y + core.y)
+    assert b.app.chosen() == "bear-1"
+    b.app.orders = []
+    let at = cam.to_view(ui.canvas.Pt.new(n.x + 30.0, n.y + 15.0))
+    let (x, y) = (r.x + at.x, r.y + at.y)
+    b.scene.input_with(mut b.app, .Down { x, y }, paint, react)
+    b.show()
+    b.scene.input_with(mut b.app, .Move { x: x + 80.0, y: y + 40.0 }, paint, react)
+    b.show()
+    b.scene.input_with(mut b.app, .Up { x: x + 80.0, y: y + 40.0 }, paint, react)
+    b.show()
+    let moved = if screen(b.app).map is .Some(m) { m.chips[1].rect.x - n.x } else { 0.0 }
+    assert (moved - 80.0 / cam.z).abs() <= GRID && b.app.orders == [Order.Keep]
+    assert b.click(map.child("tools").child("tidy")) && b.app.map.places.is_empty()
+}
+
+test "no data draws a line whose button asks at once" {
+    let a = App { lang: .Ru, path: "/nowhere/berth" }
+    a.feed.failed(0, .Missing)
+    let b = bench(move a)
+    assert b.click(main_id().child("alarm").child("again")) && b.app.orders == [Order.RetryNow]
+}
+
+test "the worst fleet is drawn whole in the smallest window" {
+    let jobs: Vec<Job> = []
+    for i in 0..300u64 { let j = job("bear-$i"); j.project = "p$i"; j.cpus = "${i % 200}"; jobs.push(move j) }
+    let ms: Vec<Machine> = []
+    for i in 0..70u64 { let m = server("host$i", "online"); m.cpu_total = 128.0; ms.push(move m) }
+    ms.push(server("bear", "online"))
+    let a = app_with(move ms, move jobs)
+    for look in [Look.Overview, Look.Map] {
+        a.map.look = look
+        let s = screen(a)
+        let scene = ui.Scene.open<Msg>(4096, 820.0, 560.0)
+        scene.prefer(.Instant)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(a, mut shell, ui.OutlineText {}, paint)
+        assert scene.rect_of(main_id().child("low")) is .Some(_) && s.has_data
+    }
+}
+
+test "a rented machine is chosen on the map and its command is copied by a click" {
+    let g = Gpu { id: "gpu-one", type: "L4", count: 1.0, client: "desk", state: "idle", expires_ms: NOW + 60_000 }
+    let b = bench(app_of(Snapshot { time_ms: NOW, machines: [mac("desk", true), server("bear", "online")], gpus: [move g], gpu_warnings: [GpuWarning { code: "day", gpu: "" }] }))
+    assert b.scene.rect_of(main_id().child("gpu-notes")) is .Some(_) && b.scene.rect_of(main_id().child("upper").child("gpus")) is .Some(_)
+    b.app.on(.Show(.Map))
+    b.show()
+    assert b.scene.rect_of(main_id().child("gpu-notes")) is .Some(_)
+    let r = if b.scene.rect_of(main_id().child("upper").child("map")) is .Some(r) { r } else { assert false; return }
+    let m = if screen(b.app).map is .Some(m) { m.clone() } else { return }
+    let n = m.chips[m.chips.len() - 1].rect
+    let at = eyes(m, r.w, r.h).to_view(ui.canvas.Pt.new(n.x + 40.0, n.y + 40.0))
+    b.tap(r.x + at.x, r.y + at.y)
+    assert b.app.spot == Spot.Gpu("gpu-one")
+    b.app.orders = []
+    let copy = main_id().child("low").child("cols").child("gpu").child("end").child("copy").child("terminal")
+    assert b.click(copy) && b.app.orders == [Order.Copy("berth gpu rm gpu-one --human")]
+    assert screen(b.app).low.terminal_note == "Скопировано"
+}
+
+test "without rented machines the window has no line about them" {
+    let b = bench(app_with([server("bear", "online")], []))
+    assert b.scene.rect_of(main_id().child("gpu-notes")) is .None && b.scene.rect_of(main_id().child("upper").child("gpus")) is .None
+}

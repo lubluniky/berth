@@ -1,0 +1,51 @@
+namespace berthapp
+
+test "foreign text becomes one safe line" {
+    assert clean("  a\tb\n\u{1b}[31mc ", 50) == "a b [31mc"
+    assert clean("ab\u{202e}cd\u{200b}", 50) == "ab cd"
+    assert clean("привет мир", 6) == "привет…"
+    assert clean("привет", 6) == "привет"
+    assert clean("", 6) == ""
+}
+
+test "names that could be options never reach the CLI" {
+    assert is_plain_name("bear-7f3k2m")
+    assert !is_plain_name("--all")
+    assert !is_plain_name("a b")
+    assert !is_plain_name("")
+    assert !is_plain_name("a;b")
+}
+
+test "Russian numbers" {
+    assert Lang.Ru.cores(1.0) == "1 ядро"
+    assert Lang.Ru.cores(22.0) == "22 ядра"
+    assert Lang.Ru.cores(11.0) == "11 ядер"
+    assert Lang.Ru.cores(7.4) == "7,4 ядра"
+    assert Lang.Ru.num(230.4) == "230"
+    assert Lang.Ru.num(-3.0) == "0"
+    assert Lang.Ru.amount(900.0) == "900 МБ"
+    assert Lang.Ru.amount(8192.0) == "8,0 ГБ"
+}
+
+test "spans of time" {
+    assert Lang.Ru.span(-5) == "0 с"
+    assert Lang.Ru.span(59_999) == "59 с"
+    assert Lang.Ru.span(180_000) == "3 мин"
+    assert Lang.Ru.span(4_320_000) == "1 ч 12 мин"
+    assert Lang.Ru.span(187_200_000) == "2 д 4 ч"
+    assert Lang.Ru.ago(1000, 0) == "неизвестно когда"
+    assert Lang.Ru.ago(100_000, 98_000) == "только что"
+}
+
+test "shares stay inside the bar" {
+    assert share(5.0, 10.0) == 500
+    assert share(50.0, 10.0) == 1000
+    assert share(-1.0, 10.0) == 0
+    assert share(1.0, 0.0) == 0
+}
+
+test "a line of output keeps its indentation and loses control characters" {
+    assert clean_output("    at  x\r", 50) == "    at  x"
+    assert clean_output("\ta\u{1b}[31mb\u{202e}", 50) == "    a[31mb"
+    assert clean_output("привет", 3) == "при…"
+}
