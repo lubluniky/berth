@@ -1,4 +1,9 @@
-# Berth
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-dark.svg">
+    <img src="docs/img/logo-light.svg" width="240" alt="Berth">
+  </picture>
+</h1>
 
 Berth runs the heavy commands of your coding agents (installs, builds, test suites) on your own Linux servers instead of your Mac.
 

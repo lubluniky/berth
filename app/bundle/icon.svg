@@ -1,9 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="#1f2937"/>
-  <rect x="244" y="300" width="536" height="104" rx="52" fill="#3a4658"/>
-  <rect x="244" y="300" width="396" height="104" rx="52" fill="#5b9cf0"/>
-  <rect x="244" y="460" width="536" height="104" rx="52" fill="#3a4658"/>
-  <rect x="244" y="460" width="236" height="104" rx="52" fill="#5b9cf0"/>
-  <rect x="244" y="620" width="536" height="104" rx="52" fill="#3a4658"/>
-  <rect x="244" y="620" width="104" height="104" rx="52" fill="#3fb27f"/>
+<defs><linearGradient id="p" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#1b3029"/><stop offset="1" stop-color="#0c1715"/></linearGradient>
+<linearGradient id="h" gradientUnits="userSpaceOnUse" x1="308.18" y1="424.65" x2="715.82" y2="754.65"><stop stop-color="#cdbcff"/><stop offset="1" stop-color="#8a63f0"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="186" fill="url(#p)"/>
+<rect x="102" y="102" width="820" height="820" rx="184" fill="none" stroke="#31453f" stroke-width="4"/>
+<path fill="#e4eeea" d="M308.18 269.35h97.06V754.65h-97.06z"/>
+<path fill="url(#h)" d="M434.35 424.65H550.82A165 165 0 0 1 698.09 515.24H434.35z"/>
+<path fill="url(#h)" d="M434.35 544.35H709.48A165 165 0 0 1 709.48 634.94H434.35z"/>
+<path fill="url(#h)" d="M434.35 664.06H698.09A165 165 0 0 1 550.82 754.65H434.35z"/>
 </svg>
