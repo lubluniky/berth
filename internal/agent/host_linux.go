@@ -182,10 +182,7 @@ func (h *LinuxHost) memoryTotals() (free, floor, total int) {
 	if mem["MemTotal"] == 0 {
 		return 0, 0, 0 // not known: no reason to end anything, and no room for more
 	}
-	floor = int(mem["MemTotal"] >> 10 / 20)
-	if h.cfg.Class == "guest" {
-		floor *= 3
-	}
+	total = int(mem["MemTotal"] >> 10)
 	free = int(mem["MemAvailable"] >> 10)
 	if h.cfg.Class != "guest" {
 		// The tasks have a limit of their own, all together. At that one the kernel would
@@ -196,7 +193,7 @@ func (h *LinuxHost) memoryTotals() (free, floor, total int) {
 			free = min(free, int((limit-readInt(jobsCgroup+"/memory.current")+st["file"]-st["shmem"])>>20))
 		}
 	}
-	return free, max(512, floor), int(mem["MemTotal"] >> 10)
+	return free, floorMB(h.cfg.Class, total), total
 }
 
 func pressure(path string) float64 {

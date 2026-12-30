@@ -50,6 +50,9 @@ type Config struct {
 	BaseTag string `json:"base_tag"`
 	// Interface is the Tailscale interface; empty turns the network listener off.
 	Interface string `json:"interface"`
+	// DiskFirst puts the files of tasks on the disk unless a task asks for memory. Only setup
+	// sets it, together with the size of a small main server.
+	DiskFirst bool `json:"disk_first,omitempty"`
 }
 
 var DefaultImages = []string{"docker.io/library/", "mcr.microsoft.com/playwright"}
@@ -103,6 +106,80 @@ func (c *Config) FilesMemMB() int {
 		return 0
 	}
 	return c.MemMB * 60 / 100
+}
+
+// probeMB is the memory of the self-test: a server that cannot give one task so much never opens.
+const probeMB = 512
+
+// floorMB is what always stays free on a server with so much memory: a twentieth of it, and
+// 15 % beside services of its own.
+func floorMB(class string, total int) int {
+	floor := total / 20
+	if class == "guest" {
+		floor *= 3
+	}
+	return max(512, floor)
+}
+
+// memoryFor is the memory for tasks when nobody names it. A main server keeps back 2 GB, and
+// new tasks stop at three floors on top of that, see really. With 4 GB the two together leave
+// next to nothing: there it gives what one task of 1 GB needs, but never over three quarters.
+func memoryFor(class string, total int) int {
+	if class == "guest" {
+		return total / 4
+	}
+	return max(total-max(2048, total/12), min(1024+3*floorMB(class, total), total*3/4))
+}
+
+// smallServer says whether memoryFor keeps back less than 2 GB, which is below 4.5 GB. Files in
+// memory are booked at a quarter: a few boxes full of them hold more than such a server has.
+func smallServer(total int) bool { return memoryFor("primary", total) > total-2048 }
+
+// mostMB is the memory that the largest task can ask for: more is never free, see really.
+func (c *Config) mostMB(floor int) int {
+	if c.Class == "guest" || floor == 0 {
+		return c.MemMB
+	}
+	return c.MemMB - 3*floor
+}
+
+// MemArg writes a size the way --mem takes it: the number in it may not go over a million.
+func MemArg(mb int) string {
+	if mb > 1<<20 {
+		return fmt.Sprintf("%dg", mb>>10)
+	}
+	return fmt.Sprintf("%dm", mb)
+}
+
+// checkMemory says before anything is changed that a server cannot give tasks so much, or
+// that it is too little for one task, and what to ask for instead.
+func checkMemory(class string, mb, total int) error {
+	if total <= 0 {
+		return errors.New("cannot tell how much memory this server has: /proc/meminfo does not say")
+	}
+	floor := floorMB(class, total)
+	least, most, only := 3*floor+probeMB, total-512, ""
+	if class == "guest" {
+		least, only = 1024, fmt.Sprintf(" while %d MB more are free", floor)
+	}
+	var why string
+	switch {
+	case most < least:
+		return fmt.Errorf("this server has %d MB of memory, too little: tasks need %d MB at least, and 512 MB stay with the system", total, least)
+	case mb > most:
+		why = fmt.Sprintf("%d MB for tasks is too much: this server has %d MB, and 512 MB stay with the system", mb, total)
+	case mb >= least:
+		return nil
+	case class == "guest":
+		why = fmt.Sprintf("a guest server gives tasks 1024 MB of memory at least, and here they would get %d of %d MB", mb, total)
+	default:
+		why = fmt.Sprintf("%d MB for tasks is too little on this server: %d MB have to stay free, and one task needs %d MB on top of that", mb, 3*floor, probeMB)
+	}
+	d := max(memoryFor(class, total), least)
+	if d > 1<<20 {
+		d = d >> 10 << 10 // as MemArg writes it
+	}
+	return fmt.Errorf("%s. With --mem %s a task gets up to %d MB%s", why, MemArg(d), (&Config{Class: class, MemMB: d}).mostMB(floor), only)
 }
 
 // filesMB is the memory to set aside for so many GB of files: the kernel also needs some

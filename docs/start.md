@@ -8,7 +8,7 @@ For a person who wants to set Berth up by hand: a server, the install, a first r
 
 **A Mac** with Git and [Go](https://go.dev/dl/) 1.27 or newer. `go version` tells you.
 
-**A server** with Ubuntu 24.04 or Debian 12, and root over ssh. A user who may use `sudo` without a password will do too: write `USER@SERVER` for `root@SERVER` below. Any provider is fine, a rented machine or one under your desk. It should have 8 GB of memory or more, since a task asks for 4 GB unless told otherwise, and 20 GB of free disk on top of the 15% that Berth leaves alone. The system keeps a sixteenth of the cores and a twelfth of the memory, but at least one core and 2 GB; tasks get the rest.
+**A server** with Ubuntu 24.04 or Debian 12, and root over ssh. A user who may use `sudo` without a password will do too: write `USER@SERVER` for `root@SERVER` below. Any provider is fine, a rented machine or one under your desk. It should have 8 GB of memory or more, since a task asks for 4 GB unless told otherwise, and 20 GB of free disk on top of the 15% that Berth leaves alone. The system keeps a sixteenth of the cores and a twelfth of the memory, but at least one core and 2 GB; tasks get the rest. A server with 4 GB works too, for small things: one task gets 1 GB at most, so every run needs `--mem 1`, and with two cores `--cpu 1` as well.
 
 We have tested x86-64 only. A server program for arm64 is built too, but nobody has tried it.
 

@@ -597,13 +597,12 @@ func (a *Agent) really(mem, free, floor int) int {
 	if a.Cfg.Class == "guest" || floor == 0 {
 		return mem
 	}
-	return min(mem, a.Cfg.MemMB-3*floor, max(0, free-3*floor))
+	return min(mem, a.Cfg.mostMB(floor), max(0, free-3*floor))
 }
 
-// mostMB is the memory that the largest task can ask for: more is never free, see really.
 func (a *Agent) mostMB() int {
 	_, floor := a.Host.Memory()
-	return a.really(a.Cfg.MemMB, a.Cfg.MemMB, floor)
+	return a.Cfg.mostMB(floor)
 }
 
 // freeLocked counts what nobody has: cores, MB of memory, how many of these files may
@@ -1908,7 +1907,7 @@ func (a *Agent) Status() api.ServerStatus {
 	takes := devices == nil && (m.State == "online" || m.OnlyFor != nil && a.strain == "" && !a.unproven())
 	if takes && !a.steps.Stop.Active {
 		unpromised, _ := a.unpromisedCoresLocked(now)
-		*m.Free = api.Free{DiskFirst: a.steps.Disk.Active, CPU: max(0, unpromised), MemMB: mem, FilesMB: files, DiskGB: disk}
+		*m.Free = api.Free{DiskFirst: a.diskFirstLocked(), CPU: max(0, unpromised), MemMB: mem, FilesMB: files, DiskGB: disk}
 		if !guest {
 			m.Free.LateCPU, m.Free.LateMemMB, _ = a.extraLocked(now, false)
 		}

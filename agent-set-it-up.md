@@ -113,7 +113,7 @@ some avg10=0.00 avg60=0.06 avg300=0.15 total=2512084
 | cores | 3 or more, 8 or more for `--guest`. With fewer it works, but Berth gives tasks a single core, and every run needs `--cpu 1` |
 | `/run/systemd/system` | has to exist |
 | controllers | `cpuset`, `cpu`, `io`, `memory` and `pids` are all in the line |
-| memory | 8 GB or more. For `--guest` 20 GB or more: a task asks for 4 GB unless told otherwise, and a guest gives a quarter. With 16 GB it works, but every run needs `--mem 3` or less |
+| memory | 8 GB or more. With 4 GB it works, but a task gets 1 GB at most, and every run needs `--mem 1`, with two cores `--cpu 1` as well. For `--guest` 20 GB or more: a task asks for 4 GB unless told otherwise, and a guest gives a quarter. With 16 GB it works, but every run needs `--mem 3` or less |
 | free disk (`Avail`) | at least 20 GB plus 15% of the size. For `--guest` 115 GB or more, or every run needs a smaller `--disk` than the usual 10 |
 | last line | only for `--guest`: it has to be there |
 
@@ -197,7 +197,7 @@ berth: NAME is ready: 7 cores, 13.6 GB memory and 48 GB disk for tasks
 
 The two lines that count are "self-test passed" and "is ready". The disk for tasks is about half of the pool; the rest is for package caches and images.
 
-Note the three numbers in "is ready": no task can ask for more. A task asks for 2 cores, 4 GB of memory and 10 GB for files unless told otherwise. If the server gives less of one of them, every `berth run` needs a smaller `--cpu`, `--mem` or `--disk`, from the first run in step 6 on. Without it Berth answers "no server can take this task", code 75.
+Note the three numbers in "is ready": that is what all tasks get together. One task may ask for all of the cores and the disk. Of the memory some has to stay free: a task can have that number less 1.5 GB, or less 15% of the memory of the server if that is more. So a server with 4 GB says 2.5 GB, and a task gets 1 GB at most. On a guest one task may have all of it. A task asks for 2 cores, 4 GB of memory and 10 GB for files unless told otherwise. If the server gives less of one of them, every `berth run` needs a smaller `--cpu`, `--mem` or `--disk`, from the first run in step 6 on. Without it Berth answers "no server can take this task" with the most that a task can get there, code 75.
 
 If the connection broke or you were stopped, run the same command again: it goes on where it was. On a server that is finished it says "was already set up, nothing changed".
 
@@ -210,6 +210,8 @@ If the connection broke or you were stopped, run the same command again: it goes
 | `a pool of … GB would leave less than 15% of the disk free` | smaller `--disk`, or a server with more room. Do not delete files to make room |
 | `apt would also change …` | the human has to update the server's packages first |
 | `base image: …` | the server has to reach docker.io, ghcr.io and deb.debian.org. Repeat once, then show the message |
+| `… MB for tasks is too little …`, `… too much …` | repeat with the `--mem` that the message names |
+| `this server has … MB of memory, too little` | the server is too small for Berth, nothing was installed |
 | `the server is too busy` | wait and repeat |
 | `the agent works, but this machine …` | repeat the same command once |
 | `self-test: …` | the server does not keep tasks apart as it should. Do not use it. Show the message, then only the server's part of step 9, with `--ssh root@HOST` |

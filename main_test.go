@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lubluniky/berth/internal/agent"
 	"github.com/lubluniky/berth/internal/api"
 	"github.com/lubluniky/berth/internal/tree"
 )
@@ -676,6 +677,18 @@ func TestSoftOnSwitch(t *testing.T) {
 		code, out, err := berth(t, home, nil, "up", "--no-tree", "--wait", "0", tc.flag, "bear")
 		if code != tc.want || code == 0 && out != "bear-abcdef\n" || code == 75 && !strings.Contains(err, "--only bear") {
 			t.Errorf("strict=%s %s: %d %q %q", tc.strict, tc.flag, code, out, err)
+		}
+	}
+}
+
+// The size that setup names in a refusal has to pass the flag, also on very large servers.
+func TestMemTakesTheAdvice(t *testing.T) {
+	for _, mb := range []int{1024, 2048, 2560, 1 << 20, 1<<20 + 1, 1048577, 1922390, 64 << 20} {
+		var got memFlag
+		if err := got.Set(agent.MemArg(mb)); err != nil {
+			t.Errorf("%d MB: --mem %s: %v", mb, agent.MemArg(mb), err)
+		} else if int(got) > mb || mb-int(got) >= 1024 || mb <= 1<<20 && int(got) != mb {
+			t.Errorf("%d MB: --mem %s is %d MB", mb, agent.MemArg(mb), got)
 		}
 	}
 }

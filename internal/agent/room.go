@@ -27,8 +27,11 @@ func Takes(f *api.Free, r *api.BoxRequest) (yes, inMemory bool) {
 	return
 }
 
+// diskFirstLocked says whether files stay out of memory unless a task asks for it.
+func (a *Agent) diskFirstLocked() bool { return a.Cfg.DiskFirst || a.steps.Disk.Active }
+
 func (a *Agent) fitsMemoryLocked(r *api.BoxRequest, mem, files, disk int) bool {
-	return (!a.steps.Disk.Active || r.Files == api.FilesMemory) && fits(r, true, mem, files, disk)
+	return (!a.diskFirstLocked() || r.Files == api.FilesMemory) && fits(r, true, mem, files, disk)
 }
 
 // unpromisedLocked is the free memory of the machine less what its tasks may still take.

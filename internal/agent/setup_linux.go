@@ -95,16 +95,13 @@ func Setup(o SetupOptions) (*SetupResult, error) {
 	if err := preflight(); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(StateDir, 0o711); err != nil {
-		return nil, err
-	}
-	if o.InstallTailscale {
-		if err := joinTailnet(o); err != nil {
-			return nil, err
+	old, err := lookFirst(ConfigPath, o, runtime.NumCPU(), memTotalMB(), func() error {
+		if err := os.MkdirAll(StateDir, 0o711); err != nil || !o.InstallTailscale {
+			return err
 		}
-	}
-	old, err := LoadConfig(ConfigPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return joinTailnet(o)
+	})
+	if err != nil {
 		return nil, err
 	}
 	cfg, err := plan(old, o)
@@ -410,19 +407,63 @@ func preflight() error {
 	return nil
 }
 
-func plan(old *Config, o SetupOptions) (*Config, error) {
+func memTotalMB() int { return int(keyed("/proc/meminfo")["MemTotal"] >> 10) }
+
+// sizeFor is a size of the server: the one that was asked for, else the one it has, else the default.
+func sizeFor(old *Config, class string, cur, want, normal int) int {
+	switch {
+	case want != 0:
+		return want
+	case old != nil && cur != 0 && old.Class == class:
+		return cur
+	}
+	return normal
+}
+
+// lookFirst makes the first changes, but only on a server that can give what is asked of it.
+func lookFirst(path string, o SetupOptions, cores, total int, change func() error) (*Config, error) {
+	old, err := LoadConfig(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if _, err := planSizes(old, o, cores, total); err != nil {
+		return nil, err
+	}
+	return old, change()
+}
+
+// planSizes is the class, the cores and the memory of the server. It only looks.
+func planSizes(old *Config, o SetupOptions, cores, total int) (*Config, error) {
 	c := &Config{Class: "primary", Port: api.DefaultPort, Interface: "tailscale0", Images: DefaultImages}
 	if old != nil {
 		*c = *old
+	}
+	c.Class = cmp.Or(o.Class, c.Class)
+	normal := cores - max(1, cores/16)
+	if c.Class == "guest" {
+		normal = max(1, cores/4)
+	}
+	c.CPU = sizeFor(old, c.Class, c.CPU, o.CPU, normal)
+	if c.CPU < 1 || c.CPU > cores {
+		return nil, fmt.Errorf("the machine has %d cores, and tasks cannot get %d of them", cores, c.CPU)
+	}
+	c.MemMB = sizeFor(old, c.Class, c.MemMB, o.MemMB, memoryFor(c.Class, total))
+	if old == nil || old.Class != c.Class || old.MemMB != c.MemMB {
+		c.DiskFirst = c.Class == "primary" && smallServer(total)
+	}
+	return c, checkMemory(c.Class, c.MemMB, total)
+}
+
+func plan(old *Config, o SetupOptions) (*Config, error) {
+	c, err := planSizes(old, o, runtime.NumCPU(), memTotalMB())
+	if err != nil {
+		return nil, err
 	}
 	if o.Name != "" {
 		if old != nil && old.Name != o.Name {
 			return nil, fmt.Errorf("this server is already set up as %q", old.Name)
 		}
 		c.Name = o.Name
-	}
-	if o.Class != "" {
-		c.Class = o.Class
 	}
 	if o.Port != 0 {
 		c.Port = o.Port
@@ -443,24 +484,6 @@ func plan(old *Config, o SetupOptions) (*Config, error) {
 		}
 	}
 	guest := c.Class == "guest"
-	cores := runtime.NumCPU()
-	total := int(keyed("/proc/meminfo")["MemTotal"] >> 10)
-	pick := func(cur, want, primary, forGuest int) int {
-		switch {
-		case want != 0:
-			return want
-		case cur != 0 && (old == nil || old.Class == c.Class):
-			return cur
-		case guest:
-			return forGuest
-		}
-		return primary
-	}
-	c.CPU = pick(c.CPU, o.CPU, cores-max(1, cores/16), max(1, cores/4))
-	c.MemMB = pick(c.MemMB, o.MemMB, total-max(2048, total/12), total/4)
-	if c.CPU > cores || c.MemMB > total-512 {
-		return nil, fmt.Errorf("the machine has only %d cores and %d MB", cores, total)
-	}
 	os.Remove(PoolImage + ".new") // from a setup that was interrupted
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(StateDir, &st); err != nil {
@@ -939,7 +962,7 @@ func Probe(cfg *Config) error {
 	var b api.Box
 	foreign := false
 	err := localCall("POST", "/v1/box", api.BoxRequest{RequestID: "probe-" + newID(), Agent: "self-test", Project: "berth", Command: "self-test",
-		Image: BaseName, CPU: 1, MemMB: 512, DiskGB: 1, Foreign: &foreign}, &b)
+		Image: BaseName, CPU: 1, MemMB: probeMB, DiskGB: 1, Foreign: &foreign}, &b)
 	if api.CodeOf(err) == "full" {
 		if _, err := os.Lstat(unprovenPath(StateDir)); err == nil {
 			return errBusy
