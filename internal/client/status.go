@@ -186,6 +186,7 @@ func (v *view) snapshot(cfg *Config, self api.Machine, online map[string]bool, i
 			if i, ok := queue[w.RequestID]; ok { // one task waits at several servers
 				s.Queue[i].Machines = append(s.Queue[i].Machines, srv.Name)
 				s.Queue[i].SinceMS = min(s.Queue[i].SinceMS, w.SinceMS)
+				s.Queue[i].Coming = s.Queue[i].Coming && w.Coming // else they are there somewhere
 				continue
 			}
 			queue[w.RequestID] = len(s.Queue)
@@ -505,7 +506,11 @@ func Print(w io.Writer, s *api.Snapshot, history int) {
 	if len(s.Queue) > 0 {
 		fmt.Fprintln(t, "\nWAITING\tWHO\tPROJECT\tCORES\tMEMORY\tFOR\tCOMMAND\t")
 		for _, q := range s.Queue {
-			fmt.Fprintf(t, "%s\t%s@%s\t%s\t%d\t%d MB\t%s\t%s\t\n", cmp.Or(clean(q.Box), strings.Join(q.Machines, ",")), clean(q.Agent), clean(q.Client), clean(q.Project), q.CPU, q.MemMB, ago(q.SinceMS), short(q.Command, 50))
+			since := ago(q.SinceMS)
+			if q.Coming {
+				since += ", sending files"
+			}
+			fmt.Fprintf(t, "%s\t%s@%s\t%s\t%d\t%d MB\t%s\t%s\t\n", cmp.Or(clean(q.Box), strings.Join(q.Machines, ",")), clean(q.Agent), clean(q.Client), clean(q.Project), q.CPU, q.MemMB, since, short(q.Command, 50))
 		}
 		t.Flush()
 	}

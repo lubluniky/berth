@@ -140,8 +140,15 @@ func TestNothingHappensToABoxWithoutATurn(t *testing.T) {
 	s := newTurnTest(t, 300*time.Millisecond, time.Minute)
 	next := s.box(func(*api.BoxRequest) {})
 	pw, _ := s.holds()
-	for len(s.rt.calls) > 0 {
-		<-s.rt.calls
+	for _, want := range []string{"box-clean", "box-untar"} { // they come after the turn is taken
+		select {
+		case c := <-s.rt.calls:
+			if c != want {
+				t.Fatalf("%s instead of %s", c, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the first box is not asked for", want)
+		}
 	}
 	s.hears(s.lay(next, bytes.NewReader(noFiles())), 5*time.Second, `"unsupported"`)
 	select {

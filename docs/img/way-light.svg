@@ -12,8 +12,8 @@
 <path d="M46 172L46 250" stroke="#7452d8" stroke-width="1.5" fill="none"/>
 <path d="M41 248L46 256L51 248Z" fill="#7452d8"/>
 <text x="64" y="196" font-size="15" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">asks all servers at once what is free,</text>
-<text x="64" y="216" font-size="15" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">takes room at the best one, then sends</text>
-<text x="64" y="236" font-size="15" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">the pieces of files it does not have</text>
+<text x="64" y="216" font-size="15" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">sends the best one the pieces of files</text>
+<text x="64" y="236" font-size="15" fill="#50665f" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">it does not have, then takes room there</text>
 <rect x="16" y="256" width="348" height="196" rx="3" fill="#e9f0ed" stroke="#7452d8" stroke-width="1.5"/>
 <text x="30" y="282" font-size="17" fill="#10201c" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">The server</text>
 <text x="350" y="282" font-size="15" fill="#50665f" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace" text-anchor="end">fox</text>

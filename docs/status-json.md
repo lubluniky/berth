@@ -65,6 +65,7 @@ New fields may appear at any time: skip a field you do not know. When the meanin
   "queue": [{
     "request_id": "q-9d2k", "agent": "docs-check", "client": "laptop", "project": "site", "command": "npm test",
     "cpu": 6, "mem_mb": 16384, "since_ms": 0, "machines": ["bear", "fox"],
+    "coming": true,              // its files are still on their way, and until they are there it holds no cores and no memory. No field: they wait on the server, or will go into the box
     "box": "bear-7f3k2m"         // the command waits for cores in this box, its files are there already; no field: it waits for room
   }],
   "history": [{                  // newest first, up to 200
@@ -75,8 +76,9 @@ New fields may appear at any time: skip a field you do not know. When the meanin
     "cpu": 4, "cpus": "1-3,17", "mem_mb": 8192, "mem_peak_mb": 3100, "cpu_seconds": 212.5,
     "started_ms": 0, "finished_ms": 0, "duration_ms": 0,
     "wait_ms": 412000,           // how long it waited for room on this server, from the first refusal
-    "wait_for": "cores",         // what it waited for longest: cores | memory | disk | older (the room was kept for somebody who had waited longer)
+    "wait_for": "cores",         // what it waited for longest: cores | memory | disk | older (the room was kept for somebody who had waited longer) | files (there was room, and its files were on their way)
     "send_from_ms": 0, "send_to_ms": 0, "send_bytes": 1830211,  // when its files travelled before this command, and how many bytes
+    "send_core_s": 0, "send_mem_gb_s": 0,   // core seconds and GB seconds of memory that the task held while its files travelled; if they came before the box, only laying out the tree is left. No fields: nothing travelled, or an older agent
     "cores_wait_ms": 0,          // how long it waited for cores when its files were already there
     "same": "5f0c1b2a9d3e4f67"   // equal for runs of one and the same thing
   }],
@@ -248,7 +250,7 @@ Every line has `time_ms`, `kind` and `machine`. Skip a `kind` you do not know.
   "track":{"machine":"bear","from_ms":1798344002000,"step_ms":2000,"cores":["akd","faa"],"total":[5,10,3]}}}
 {"time_ms":1798344100000,"kind":"done","machine":"bear","done":{}}
 {"time_ms":1798344101000,"kind":"box","machine":"bear","box":{"id":"bear-2kd91x","request_id":"7c1m","agent":"docs-check","client":"laptop","project":"site","cpu":8,"mem_mb":17664,"disk_gb":10,"files":"memory",
-  "result":"ok","commands":1,"cpu_seconds":240.1,"created_ms":0,"stopped_ms":0,"wait_ms":412000,"wait_for":"cores","send_from_ms":0,"send_to_ms":0,"send_bytes":1830211}}
+  "result":"ok","commands":1,"cpu_seconds":240.1,"created_ms":0,"stopped_ms":0,"wait_ms":412000,"wait_for":"cores","send_from_ms":0,"send_to_ms":0,"send_bytes":1830211,"send_core_s":0,"send_mem_gb_s":0}}
 {"time_ms":1798344130000,"kind":"left","machine":"bear","left":{"request_id":"9d2k","agent":"shop-api","client":"laptop","project":"shop","cpu":24,"mem_mb":8192,"disk_gb":10,
   "how":"withdrawn","since_ms":0,"last_ms":0,"wait_ms":95000,"wait_for":"cores"}}
 ```

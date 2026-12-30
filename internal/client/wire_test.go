@@ -42,22 +42,30 @@ type wire struct {
 	bytes  atomic.Int64 // of pieces and trees
 	sixth  func()       // called once after 6 MB, or at the cut
 	passed sync.Once
-	cut    int64  // the sending ends in an error after so many bytes
-	asked  func() // called at every question about the store
-	serve  http.Handler
+	cut    int64         // the sending ends in an error after so many bytes
+	asked  func()        // called at every question about the store
 	hold   chan struct{} // nothing comes before it is closed
+	rate   int64         // bytes a second
+	later  atomic.Int64  // the clock of the agent is ahead by so much, where a test wants that
+	serve  atomic.Pointer[http.Handler]
+	drop   func()       // breaks all connections
+	inBox  atomic.Int64 // of bytes, those that came while a box waited for them
+	gap    atomic.Int64 // between the last question about the store and the next one for a box
+	last   atomic.Int64
 }
 
-func newWire(t *testing.T) *wire { return newWireTo(t, "primary") }
+func newWire(t *testing.T) *wire { return newWireTo(t, "main", "primary", 65536, 1000) }
 
-func newWireTo(t *testing.T, class string) *wire {
-	t.Setenv("HOME", t.TempDir())
+func newWireTo(t *testing.T, name, class string, memMB, diskGB int) *wire {
+	if os.Getenv(oneHome) == "" {
+		t.Setenv("HOME", t.TempDir())
+	}
 	t.Setenv("BERTH_SEND_ALL", "")
-	w := &wire{rt: &unpacker{engine: engine{gone: map[string]chan struct{}{}}, dir: t.TempDir()}, host: &uneasy{}, trees: t.TempDir()}
+	w := &wire{rt: &unpacker{engine: engine{gone: map[string]chan struct{}{}}, dir: t.TempDir()}, host: &uneasy{}, trees: t.TempDir(), rate: 40 << 20}
 	if err := os.Mkdir(filepath.Join(w.rt.dir, "cache"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	a, err := agent.New(&agent.Config{Name: "main", Class: class, CPU: 16, MemMB: 65536, DiskGB: 1000}, w.rt, w.host, t.TempDir(), t.TempDir(), []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
+	a, err := agent.New(&agent.Config{Name: name, Class: class, CPU: 16, MemMB: memMB, DiskGB: diskGB}, w.rt, w.host, t.TempDir(), t.TempDir(), []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})
 	if err == nil {
 		err = a.KeepTrees(w.trees)
 	}
@@ -65,25 +73,34 @@ func newWireTo(t *testing.T, class string) *wire {
 		t.Fatal(err)
 	}
 	w.a = a
+	t.Cleanup(func() { a.Shutdown("end of test") }) // its record is written before its directories go
 	serve := a.Handler(true, nil)
-	w.serve = serve
+	w.serve.Store(&serve)
 	h := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if w.asked != nil && r.URL.Path == "/v1/trees/ask" {
 			w.asked()
 		}
-		if r.Method == "PUT" {
-			r.Body = &onWire{r.Body, w}
+		switch now := time.Now().UnixNano(); {
+		case r.URL.Path == "/v1/trees/ask":
+			w.last.Store(now)
+		case r.URL.Path == "/v1/box" && w.last.Load() > 0:
+			w.gap.Store(now - w.last.Swap(0))
 		}
-		serve.ServeHTTP(rw, r)
+		if r.Method == "PUT" {
+			r.Body = &onWire{r.Body, w, r.URL.Query().Get("request") == ""}
+		}
+		(*w.serve.Load()).ServeHTTP(rw, r)
 	}))
 	t.Cleanup(h.Close)
-	w.cfg = &Config{Client: "me", Servers: []Server{{Name: "main", Addr: strings.TrimPrefix(h.URL, "http://")}}}
+	w.drop = h.CloseClientConnections
+	w.cfg = &Config{Client: "me", Servers: []Server{{Name: name, Addr: strings.TrimPrefix(h.URL, "http://")}}}
 	return w
 }
 
 type onWire struct {
 	io.ReadCloser
-	w *wire
+	w   *wire
+	box bool
 }
 
 func (o *onWire) Read(p []byte) (int, error) {
@@ -98,7 +115,10 @@ func (o *onWire) Read(p []byte) (int, error) {
 		return 0, errors.New("broken")
 	}
 	n, err := o.ReadCloser.Read(p[:min(len(p), 64<<10)])
-	time.Sleep(time.Duration(n) * time.Second / (40 << 20))
+	time.Sleep(time.Duration(n) * time.Second / time.Duration(o.w.rate))
+	if o.box {
+		o.w.inBox.Add(int64(n))
+	}
 	if o.w.bytes.Add(int64(n)) > 6<<20 && o.w.sixth != nil {
 		o.w.passed.Do(o.w.sixth)
 	}
@@ -148,6 +168,13 @@ func (w *wire) start(t *testing.T, n int, repo string, more func(i int, o *RunOp
 	return ends
 }
 
+// boxFirst makes the server one that wants no files before a task.
+func (w *wire) boxFirst(t *testing.T) {
+	if err := os.WriteFile(filepath.Join(w.a.Dir, "files-first-off"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (w *wire) mb() float64 { return float64(w.bytes.Load()) / (1 << 20) }
 
 // However many tasks bring a tree at once, it goes over the wire one time.
@@ -169,6 +196,7 @@ func TestOneTreeOnTheWire(t *testing.T) {
 // then is used, and does not travel again.
 func TestWantDoesNotSendATreeTwice(t *testing.T) {
 	w := newWire(t)
+	w.boxFirst(t)
 	w.sixth = func() { w.host.want.Store(true); w.a.Tick() }
 	if err := errors.Join(w.start(t, 1, w.repo(t), nil)...); err != nil {
 		t.Error(err)
@@ -199,6 +227,7 @@ func TestNoCacheWaitsForNobody(t *testing.T) {
 // The same when only a part has arrived by then: the rest comes along with the tree.
 func TestWantKeepsThePartThatCame(t *testing.T) {
 	w := newWire(t)
+	w.boxFirst(t)
 	w.sixth = func() { w.host.want.Store(true); w.a.Tick() }
 	w.cut = 4 << 20
 	if err := errors.Join(w.start(t, 1, w.repo(t), nil)...); err != nil {
@@ -213,6 +242,7 @@ func TestWantKeepsThePartThatCame(t *testing.T) {
 // project, which has all of it.
 func TestWantLeavesTheCacheOfTheProject(t *testing.T) {
 	w := newWire(t)
+	w.boxFirst(t)
 	repo, off := w.repo(t), filepath.Join(w.a.Dir, "trees-off")
 	if err := os.WriteFile(off, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -277,7 +307,7 @@ func (w *wire) laneTold(t *testing.T, name string, rate float64, stall func() ti
 				whole.Store(time.Now().UnixNano())
 			}
 		}
-		w.serve.ServeHTTP(rw, r)
+		(*w.serve.Load()).ServeHTTP(rw, r)
 	}))
 	t.Cleanup(h.Close)
 	cfg := &Config{Client: name, Servers: []Server{{Name: "main", Addr: strings.TrimPrefix(h.URL, "http://")}}}
@@ -388,7 +418,7 @@ func TestALinkThatStops(t *testing.T) {
 // A guest takes from two at a time. Six with the same tree get no turn for ten seconds, and then
 // all of them go the old way at once.
 func TestSixWithoutATurn(t *testing.T) {
-	w := newWireTo(t, "guest")
+	w := newWireTo(t, "main", "guest", 65536, 1000)
 	var all, before sync.WaitGroup
 	over := make(chan struct{})
 	for i := range 2 {

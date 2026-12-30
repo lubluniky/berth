@@ -723,3 +723,114 @@ func TestWhatIsSeenOfOthers(t *testing.T) {
 		}
 	}
 }
+
+// The files of a request that waits are nobody else's business: under its name others get what a
+// made-up one gets.
+func TestARequestThatWaitsTakesNoFilesOfOthers(t *testing.T) {
+	inTown(t, twoOwners, func(w *town) {
+		for _, p := range []string{asksPattern, treesPattern} {
+			method, path, _ := strings.Cut(p, " ")
+			path += "?key=" + aKey + "&request="
+			was := w.state()
+			code, body := w.as("theirs", "", method, path+w.req, oneHash)
+			no, nobody := w.as("theirs", "", method, path+"0000000000000000", oneHash)
+			if code != http.StatusNotFound || code != no || strings.ReplaceAll(body, w.req, "0000000000000000") != nobody || w.state() != was {
+				w.yard.Errorf("%s: %d %s, and for no request %d %s", p, code, body, no, nobody)
+			}
+			if code, body := w.as("desk", "", method, path+w.req, oneHash); code == http.StatusNotFound {
+				w.yard.Errorf("%s: its owner %d %s", p, code, body)
+			}
+		}
+	})
+}
+
+// A request that cannot come in now holds nothing back from others, neither cores nor the last
+// place in the queue inside: one whose files are on their way, one that the server is out of work
+// for, and one of another owner under the name that it is kept for.
+func TestNothingIsHeldForWhoCannotComeIn(t *testing.T) {
+	const cores, place = "cores are put by", "the last place is kept"
+	hold := map[string]func(*Agent) bool{
+		cores: func(a *Agent) bool { return len(a.claimsLocked(a.Now())) > 0 },
+		place: func(a *Agent) bool {
+			return a.lastPlaceLocked(a.Now(), a.Now().Add(time.Second), 2, 5, memoryRoom{mem: 20000, full: 20000, files: 20000, disk: 20000})
+		},
+	}
+	for what, held := range hold {
+		for name, c := range map[string]struct {
+			who, agent   string
+			coming, kept bool
+			want         bool
+		}{
+			"it may come in":                 {who: "desk", agent: "bench-1", want: true},
+			"the server is kept for it":      {who: "desk", agent: "bench-1", kept: true, want: true},
+			"its files are on their way":     {who: "desk", agent: "bench-1", coming: true},
+			"that too, and it is kept":       {who: "desk", agent: "bench-1", coming: true, kept: true},
+			"it is kept for another name":    {who: "desk", agent: "other", kept: true},
+			"it is kept for the other owner": {who: "theirs", agent: "bench-1", kept: true},
+		} {
+			t.Run(what+", "+name, func(t *testing.T) {
+				s := newEarlyTest(t)
+				s.a.Cfg.Peers = twoOwners
+				if _, f := s.a.Reserve("desk", req("full", s.a.Cfg.CPU, 1024)); f != nil {
+					t.Fatal(f)
+				}
+				q := req("r", 4, 1024)
+				q.Agent, q.DiskGB, q.CacheKey, q.Coming = c.agent, 1, strings.Repeat("c", 32), c.coming
+				if what == place {
+					q.LateCores, q.CoresNow, q.Prefer = true, true, true
+				}
+				if _, f := s.a.Reserve(c.who, q); f == nil {
+					t.Fatal("it got in")
+				}
+				if c.kept {
+					if f := s.a.DrainFor("desk", "bench"); f != nil {
+						t.Fatal(f)
+					}
+				}
+				s.a.mu.Lock()
+				defer s.a.mu.Unlock()
+				s.a.physical = [][]int{{0, 1}, {2, 3}} // else nobody is chosen while no core is spare
+				if s.a.waiters["r"] == nil {
+					t.Fatal("it does not wait")
+				}
+				if got := held(s.a); got != c.want {
+					t.Errorf("%s: %v", what, got)
+				}
+			})
+		}
+	}
+}
+
+// A request that waits brings its files to the shelf of its owner, and no other owner finds them.
+func TestDovRequestThatWaits(t *testing.T) {
+	s := newEarlyTest(t)
+	s.a.Cfg.Peers = twoOwners
+	if _, f := s.a.Reserve("desk", req("full", 8, 1024)); f != nil {
+		t.Fatal(f)
+	}
+	no := false
+	for id, who := range map[string]string{"4d6f7265206f6e65": "desk", "4d6f7265206f6e66": "theirs"} {
+		q := req(id, 8, 1024)
+		q.DiskGB, q.CacheKey, q.LateCores, q.Coming, q.Foreign = 1, strings.Repeat("c", 32), true, true, &no
+		if _, f := s.a.Reserve(who, q); f == nil {
+			t.Fatal(who, f)
+		}
+	}
+	call := func(who, method, path, id, body string) string {
+		s.tailscale, s.from = who, ""
+		code, out := s.ask(t.Context(), method, path+"?request="+id+"&key="+s.key, strings.NewReader(body))
+		t.Log(who, method, code, out)
+		return out
+	}
+	const secret = "what only desk has"
+	call("desk", "PUT", "/v1/trees", "4d6f7265206f6e65", poured(secret).String())
+	if out := call("desk", "POST", "/v1/trees/ask", "4d6f7265206f6e65", line(secret)); !strings.Contains(out, `"1"`) {
+		t.Fatal("the test itself: desk does not find its own", out)
+	}
+	if out := call("theirs", "POST", "/v1/trees/ask", "4d6f7265206f6e66", line(secret)); !strings.Contains(out, `"0"`) {
+		t.Errorf("another owner finds it: %s", out)
+	}
+	if out := call("theirs", "POST", "/v1/trees/ask", "4d6f7265206f6e65", line(secret)); strings.Contains(out, `"have"`) {
+		t.Errorf("another owner asks under the name of the request of desk: %s", out)
+	}
+}

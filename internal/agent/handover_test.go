@@ -48,7 +48,7 @@ var anew = map[string]string{
 	"boxState.cur": "compared by itself", "boxState.prep": "", "boxState.mine": "", "boxState.queue": "",
 	"execState.box": "the box", "execState.cancel": "made", "execState.ctx": "made", "execState.log": "compared by itself", "execState.finished": "made",
 	"execState.pass": "made by resume", "execState.child": "compared by itself", "execState.crash": "compared by itself",
-	"waiter.ask": "compared as text",
+	"waiter.ask": "compared as text", "waiter.sending": "nobody sends at rest", "waiter.left": "made when needed",
 	"execLog.mu": "a lock", "execLog.f": "opened", "execLog.change": "made", "execLog.path": "made from the id",
 	"Agent.Cfg": "from the disk", "Agent.RT": "made", "Agent.Host": "made", "Agent.Dir": "given", "Agent.LogDir": "given", "Agent.Now": "given", "Agent.cores": "given", "Agent.physical": "read from the host topology",
 	"Agent.mu": "a lock", "Agent.boxes": "compared by itself", "Agent.taken": "made", "Agent.waiters": "compared by itself", "Agent.history": "from the disk",
@@ -253,6 +253,12 @@ func TestHandoverForgetsNothing(t *testing.T) {
 	if c == nil {
 		t.Fatal("no box")
 	}
+	// What stays behind on purpose, because an older agent would not take over with it.
+	for _, x := range []*api.Waited{&b.tally.all, &b.tally.next, &b.cur.waited, &b.prep.waited, &b.mine.waited, &b.queue[0].waited, &b.queue[1].waited} {
+		*x = older(*x)
+	}
+	b.tally.heldTo, b.tally.sends, b.tally.coreS, b.tally.memGBS, w.sent = time.Time{}, 0, 0, 0, api.Waited{}
+	w.lacks = []string{api.WaitFiles} // this is how it says that its files are on their way
 	at := func(v any) reflect.Value { return reflect.ValueOf(v).Elem() }
 	bad := differ("box", at(b), at(c))
 	if c.queue[0].brief {

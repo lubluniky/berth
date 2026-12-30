@@ -18,6 +18,10 @@ import (
 // How often a sending goes on after the link broke with nothing new on the server.
 const pourTries = 4
 
+// mostAgain is how often a server may say that others of this machine send first, before the box
+// comes first. Each time takes ten seconds.
+const mostAgain = 3
+
 // mostTaken is how often another one may go on with what we send. Then we go on beside him.
 const mostTaken = 4
 
@@ -38,29 +42,45 @@ var (
 
 // sendTrees brings a tree by way of the store that all trees on a server share: first the
 // pieces that nobody has sent there, each of which stays, then the tree without them. What the
-// store does not take comes with the tree. What another task is sending at this moment is
-// waited for, and taken over if that one stops. It returns how many bytes travelled. An older
+// store does not take comes with the tree. It returns how many bytes travelled. An older
 // agent, and one that keeps no trees now, answers "unsupported".
 func (o *RunOptions) sendTrees(ctx context.Context, c *Conn, id string, clean bool) (int64, error) {
-	size := int64(0)
-	for _, p := range o.pieces {
-		size += p.Size
-	}
-	if size < minLarge || len(o.pieces) > maxPieces {
+	if o.pieceBytes() < minLarge || len(o.pieces) > maxPieces {
 		return 0, errNotWorth
 	}
-	var sent int64
-	have := map[string]bool{}
+	have, _, sent, err := o.bring(ctx, c, "box="+id, nil)
+	if err != nil {
+		return sent, err
+	}
+	n, err := o.sendRest(ctx, c, id, clean, have)
+	return sent + n, err
+}
+
+func (o *RunOptions) pieceBytes() (n int64) {
+	for _, p := range o.pieces {
+		n += p.Size
+	}
+	return
+}
+
+// bring sends the pieces that the store of a server does not have and takes, for a box or for a
+// request that waits for one. What another task is sending at this moment is waited for, and
+// taken over if that one stops. It says what is there in the end, and how much is not. moves is
+// for a request: it hears when something begins to travel, and when we stand in line for that.
+func (o *RunOptions) bring(ctx context.Context, c *Conn, to string, moves func(bool)) (have map[string]bool, missing, sent int64, err error) {
+	early, again := moves != nil, 0
+	have = map[string]bool{}
 	brought := map[string]bool{} // once is enough, whatever became of it
 	other := others{o: o}
-	who, least, still, taken := randID(), size+1, 0, 0
+	who, least, still, taken := randID(), int64(math.MaxInt64), 0, 0
 	for {
-		got, err := o.askTrees(ctx, c, id, who, other.patient())
+		got, err := o.askTrees(ctx, c, to, who, other.patient())
 		if err != nil && !errors.Is(err, ErrLink) {
-			return sent, err
+			return have, missing, sent, err
 		}
 		if err == nil {
-			var there, mine, theirs, missing int64
+			var there, mine, theirs int64
+			missing = 0
 			want, seen := map[string]bool{}, map[string]bool{}
 			for i, p := range o.pieces {
 				have[p.Sum] = got.Have[i] == '1'
@@ -93,7 +113,7 @@ func (o *RunOptions) sendTrees(ctx context.Context, c *Conn, id string, clean bo
 				if other.over {
 					as = "" // beside the one who does not get on
 				}
-				n, err = o.pour(ctx, c, id, as, want)
+				n, err = o.pour(ctx, c, to, as, want, moves)
 				sent += n
 				switch {
 				case err == nil:
@@ -104,27 +124,33 @@ func (o *RunOptions) sendTrees(ctx context.Context, c *Conn, id string, clean bo
 					if taken++; taken >= mostTaken {
 						other.over = true
 					}
+				case api.CodeOf(err) == "again": // it was not our turn yet
+					if again++; early && again >= mostAgain {
+						return have, missing, sent, api.Failf("unsupported", "others have sent to %s all the time", c.Server.Name)
+					}
+					sleep(ctx, pourPause)
 				case !errors.Is(err, ErrLink):
 					who = "" // the server cannot keep them
 				}
 			case theirs > 0:
 				still = 0
 				other.wait(ctx, got, theirs)
+			case early && got.Rest != "" && missing >= minFirst: // that passes, and no box waits for it
+				return have, missing, sent, api.Failf("pressured", "%s takes no files now: %s", c.Server.Name, got.Rest)
 			case got.Rest != "" && there < missing && (there == 0 || sent == 0 && other.since.IsZero()):
 				// It takes nothing now and has little. The cache of the project may have more.
-				return sent, api.Failf("unsupported", "%s keeps no trees now: %s", c.Server.Name, got.Rest)
+				return have, missing, sent, api.Failf("unsupported", "%s keeps no trees now: %s", c.Server.Name, got.Rest)
 			default:
 				other.end()
-				n, err := o.sendRest(ctx, c, id, clean, have)
-				return sent + n, err
+				return have, missing, sent, nil
 			}
 		}
 		if ctx.Err() != nil {
-			return sent, ctx.Err()
+			return have, missing, sent, ctx.Err()
 		}
 		if errors.Is(err, ErrLink) {
 			if still++; still > pourTries {
-				return sent, err
+				return have, missing, sent, err
 			}
 			sleep(ctx, pourPause<<(still-1))
 		}
@@ -244,12 +270,12 @@ func (w *others) end() {
 
 // askTrees asks which pieces the server has, and how much of the others it can keep. Then we
 // are to bring those that nobody else is bringing, if we said who we are.
-func (o *RunOptions) askTrees(ctx context.Context, c *Conn, id, who string, wait time.Duration) (got api.Pieces, err error) {
+func (o *RunOptions) askTrees(ctx context.Context, c *Conn, to, who string, wait time.Duration) (got api.Pieces, err error) {
 	var ask strings.Builder
 	for _, p := range o.pieces {
 		fmt.Fprintf(&ask, "%s %d\n", p.Sum, p.Size)
 	}
-	q := o.storeOf(id) + "&rest=1" // a store that takes nothing may still have something
+	q := o.storeOf(to) + "&rest=1" // a store that takes nothing may still have something
 	if wait > 0 {
 		q += fmt.Sprintf("&wait=%d&who=%s", int(math.Ceil(wait.Seconds())), who)
 	}
@@ -269,8 +295,13 @@ func (o *RunOptions) askTrees(ctx context.Context, c *Conn, id, who string, wait
 	return got, nil
 }
 
-// pour sends pieces out of the snapshot and returns how many bytes went off.
-func (o *RunOptions) pour(ctx context.Context, c *Conn, id, who string, want map[string]bool) (int64, error) {
+// pour sends pieces out of the snapshot and returns how many bytes went off. With moves it sends
+// nothing before the server reads: only then it is our turn, and until then no byte is in vain.
+func (o *RunOptions) pour(ctx context.Context, c *Conn, to, who string, want map[string]bool, moves func(bool)) (int64, error) {
+	if moves != nil {
+		moves(false)
+		ctx = context.WithValue(ctx, whenAsked{}, func() { moves(true) })
+	}
 	pr, pw := io.Pipe()
 	out := &sentBytes{w: pw}
 	done := make(chan struct{})
@@ -278,7 +309,7 @@ func (o *RunOptions) pour(ctx context.Context, c *Conn, id, who string, want map
 		defer close(done)
 		pw.CloseWithError(tree.Pour(out, io.NewSectionReader(o.snapshot, 0, 1<<62), o.pieces, want))
 	}()
-	res, err := c.do(ctx, "PUT", "/v1/trees"+o.storeOf(id)+"&who="+who, pr)
+	res, err := c.do(ctx, "PUT", "/v1/trees"+o.storeOf(to)+"&who="+who, pr)
 	pr.Close()
 	<-done // it reads the snapshot
 	if err == nil {
@@ -287,7 +318,7 @@ func (o *RunOptions) pour(ctx context.Context, c *Conn, id, who string, want map
 	return out.n.Load(), err
 }
 
-func (o *RunOptions) storeOf(id string) string { return "?box=" + id + "&key=" + o.treesKey }
+func (o *RunOptions) storeOf(to string) string { return "?" + to + "&key=" + o.treesKey }
 
 type sentBytes struct {
 	w io.Writer

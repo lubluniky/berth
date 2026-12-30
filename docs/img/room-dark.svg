@@ -1,74 +1,76 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 858" width="380" height="858" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 904" width="380" height="904" role="img" aria-labelledby="t d">
 <title id="t">Is there room?</title>
-<desc id="d">Memory and disk are booked before the files are sent. If they are short the task asks again every two seconds. Cores come later, right before the command. If they are short the command waits in line inside its container.</desc>
-<rect width="380" height="858" rx="6" fill="#0c1715"/>
+<desc id="d">The files are sent first, and until they are there the task holds nothing; less than 4 MB goes after step 1. Then memory and disk are booked. If they are short the task asks again every two seconds. Cores come later, right before the command. If they are short the command waits in line inside its container.</desc>
+<rect width="380" height="904" rx="6" fill="#0c1715"/>
 <rect x="16" y="16" width="348" height="58" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
 <text x="30" y="40" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">A task asks for</text>
 <text x="30" y="62" font-size="15" fill="#b9a2f7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,&quot;Liberation Mono&quot;,monospace">4 cores · 8 GB · 10 GB files</text>
 <path d="M46 74L46 98" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
 <path d="M41 96L46 104L51 96Z" fill="#b9a2f7"/>
-<rect x="16" y="104" width="348" height="156" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
-<text x="30" y="130" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">1  Memory and disk</text>
-<rect x="30" y="144" width="106.8" height="16" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
-<rect x="138.8" y="144" width="55.6" height="16" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
-<rect x="196.4" y="144" width="49.2" height="16" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
-<rect x="30" y="144" width="320" height="16" rx="1" fill="none" stroke="#31453f" stroke-width="1"/>
-<text x="222.0" y="177" font-size="14" fill="#b9a2f7" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" text-anchor="middle">this task</text>
-<text x="30" y="203" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Booked from the start until the task is</text>
-<text x="30" y="223" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">gone. Runs of the same command that</text>
-<text x="30" y="243" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">used less let the server book less.</text>
-<path d="M46 260L46 330" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
-<path d="M41 328L46 336L51 328Z" fill="#b9a2f7"/>
-<path d="M150 260L150 280" stroke="#f2a65a" stroke-width="1.5" fill="none" stroke-dasharray="4 3"/>
-<path d="M145 278L150 286L155 278Z" fill="#f2a65a"/>
-<text x="58" y="282" font-size="15" fill="#b9a2f7" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">enough</text>
-<text x="164" y="282" font-size="15" fill="#f2a65a" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">not enough</text>
-<text x="150" y="304" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">asks again every 2 s, up to</text>
-<text x="150" y="323" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">--wait, then exit code 75</text>
-<rect x="16" y="336" width="348" height="36" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
-<text x="30" y="360" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">The files travel to the server</text>
-<path d="M46 372L46 396" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
-<path d="M41 394L46 402L51 394Z" fill="#b9a2f7"/>
-<rect x="16" y="402" width="348" height="186" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
-<text x="30" y="428" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">2  Cores</text>
-<text x="350" y="428" font-size="14" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" text-anchor="end">right before the command</text>
-<rect x="30.0" y="444" width="16.2" height="22" rx="1" fill="none" stroke="#31453f" stroke-width="1" stroke-dasharray="2 2"/>
-<rect x="50.2" y="444" width="16.2" height="22" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
-<rect x="70.5" y="444" width="16.2" height="22" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
-<rect x="90.8" y="444" width="16.2" height="22" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
-<rect x="111.0" y="444" width="16.2" height="22" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
-<rect x="131.2" y="444" width="16.2" height="11" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
-<rect x="131.2" y="455" width="16.2" height="11" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
-<rect x="151.5" y="444" width="16.2" height="11" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
-<rect x="151.5" y="455" width="16.2" height="11" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
-<rect x="171.8" y="444" width="16.2" height="22" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
-<rect x="192.0" y="444" width="16.2" height="22" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
-<rect x="212.2" y="444" width="16.2" height="22" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
-<rect x="232.5" y="444" width="16.2" height="22" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
-<rect x="252.8" y="444" width="16.2" height="22" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
-<rect x="273.0" y="444" width="16.2" height="22" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
-<rect x="293.2" y="444" width="16.2" height="22" rx="1" fill="none" stroke="#31453f" stroke-width="1"/>
-<rect x="313.5" y="444" width="16.2" height="22" rx="1" fill="none" stroke="#31453f" stroke-width="1"/>
-<rect x="333.8" y="444" width="16.2" height="22" rx="1" fill="none" stroke="#31453f" stroke-width="1"/>
-<text x="30" y="486" font-size="14" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">dashed: kept for the system</text>
-<text x="30" y="512" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Tasks may share a core while there is</text>
-<text x="30" y="532" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">idle time on it: two tasks as a rule,</text>
-<text x="30" y="552" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">three if earlier runs show that they</text>
-<text x="30" y="572" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">use less than they ask for.</text>
-<path d="M46 588L46 658" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
-<path d="M41 656L46 664L51 656Z" fill="#b9a2f7"/>
-<path d="M150 588L150 608" stroke="#f2a65a" stroke-width="1.5" fill="none" stroke-dasharray="4 3"/>
-<path d="M145 606L150 614L155 606Z" fill="#f2a65a"/>
-<text x="58" y="610" font-size="15" fill="#b9a2f7" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">enough</text>
-<text x="164" y="610" font-size="15" fill="#f2a65a" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">not enough</text>
-<text x="150" y="632" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">waits in its container,</text>
-<text x="150" y="651" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">its files are there already</text>
-<rect x="16" y="664" width="348" height="36" rx="3" fill="#10201c" stroke="#b9a2f7" stroke-width="1.5"/>
-<text x="30" y="688" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">The command runs</text>
-<rect x="16" y="718" width="348" height="124" rx="3" fill="#0c1715" stroke="#31453f" stroke-width="1"/>
-<text x="30" y="744" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">The line for cores</text>
-<text x="30" y="768" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Who asked first stands first. A smaller</text>
-<text x="30" y="788" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">task may pass while a big one waits, but</text>
-<text x="30" y="808" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">after 2 minutes hardly any: only short</text>
-<text x="30" y="828" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">runs that Berth knows.</text>
+<rect x="16" y="104" width="348" height="82" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
+<text x="30" y="130" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">The files travel to the server</text>
+<text x="30" y="152" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Until they are there the task holds</text>
+<text x="30" y="172" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">nothing. Under 4 MB they go after step 1.</text>
+<path d="M46 186L46 210" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
+<path d="M41 208L46 216L51 208Z" fill="#b9a2f7"/>
+<rect x="16" y="216" width="348" height="156" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
+<text x="30" y="242" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">1  Memory and disk</text>
+<rect x="30" y="256" width="106.8" height="16" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
+<rect x="138.8" y="256" width="55.6" height="16" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
+<rect x="196.4" y="256" width="49.2" height="16" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
+<rect x="30" y="256" width="320" height="16" rx="1" fill="none" stroke="#31453f" stroke-width="1"/>
+<text x="222.0" y="289" font-size="14" fill="#b9a2f7" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" text-anchor="middle">this task</text>
+<text x="30" y="315" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Booked from now on until the task is</text>
+<text x="30" y="335" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">gone. Runs of the same command that</text>
+<text x="30" y="355" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">used less let the server book less.</text>
+<path d="M46 372L46 442" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
+<path d="M41 440L46 448L51 440Z" fill="#b9a2f7"/>
+<path d="M150 372L150 392" stroke="#f2a65a" stroke-width="1.5" fill="none" stroke-dasharray="4 3"/>
+<path d="M145 390L150 398L155 390Z" fill="#f2a65a"/>
+<text x="58" y="394" font-size="15" fill="#b9a2f7" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">enough</text>
+<text x="164" y="394" font-size="15" fill="#f2a65a" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">not enough</text>
+<text x="150" y="416" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">asks again every 2 s, up to</text>
+<text x="150" y="435" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">--wait, then exit code 75</text>
+<rect x="16" y="448" width="348" height="186" rx="3" fill="#10201c" stroke="#31453f" stroke-width="1"/>
+<text x="30" y="474" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">2  Cores</text>
+<text x="350" y="474" font-size="14" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" text-anchor="end">right before the command</text>
+<rect x="30.0" y="490" width="16.2" height="22" rx="1" fill="none" stroke="#31453f" stroke-width="1" stroke-dasharray="2 2"/>
+<rect x="50.2" y="490" width="16.2" height="22" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
+<rect x="70.5" y="490" width="16.2" height="22" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
+<rect x="90.8" y="490" width="16.2" height="22" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
+<rect x="111.0" y="490" width="16.2" height="22" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
+<rect x="131.2" y="490" width="16.2" height="11" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
+<rect x="131.2" y="501" width="16.2" height="11" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
+<rect x="151.5" y="490" width="16.2" height="11" rx="1" fill="#62c3f5" fill-opacity="0.75"/>
+<rect x="151.5" y="501" width="16.2" height="11" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
+<rect x="171.8" y="490" width="16.2" height="22" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
+<rect x="192.0" y="490" width="16.2" height="22" rx="1" fill="#f2a65a" fill-opacity="0.75"/>
+<rect x="212.2" y="490" width="16.2" height="22" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
+<rect x="232.5" y="490" width="16.2" height="22" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
+<rect x="252.8" y="490" width="16.2" height="22" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
+<rect x="273.0" y="490" width="16.2" height="22" rx="1" fill="#b9a2f7" fill-opacity="0.95"/>
+<rect x="293.2" y="490" width="16.2" height="22" rx="1" fill="none" stroke="#31453f" stroke-width="1"/>
+<rect x="313.5" y="490" width="16.2" height="22" rx="1" fill="none" stroke="#31453f" stroke-width="1"/>
+<rect x="333.8" y="490" width="16.2" height="22" rx="1" fill="none" stroke="#31453f" stroke-width="1"/>
+<text x="30" y="532" font-size="14" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">dashed: kept for the system</text>
+<text x="30" y="558" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Tasks may share a core while there is</text>
+<text x="30" y="578" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">idle time on it: two tasks as a rule,</text>
+<text x="30" y="598" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">three if earlier runs show that they</text>
+<text x="30" y="618" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">use less than they ask for.</text>
+<path d="M46 634L46 704" stroke="#b9a2f7" stroke-width="1.5" fill="none"/>
+<path d="M41 702L46 710L51 702Z" fill="#b9a2f7"/>
+<path d="M150 634L150 654" stroke="#f2a65a" stroke-width="1.5" fill="none" stroke-dasharray="4 3"/>
+<path d="M145 652L150 660L155 652Z" fill="#f2a65a"/>
+<text x="58" y="656" font-size="15" fill="#b9a2f7" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">enough</text>
+<text x="164" y="656" font-size="15" fill="#f2a65a" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">not enough</text>
+<text x="150" y="678" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">waits in its container,</text>
+<text x="150" y="697" font-size="15" fill="#8ca39b" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">its files are there already</text>
+<rect x="16" y="710" width="348" height="36" rx="3" fill="#10201c" stroke="#b9a2f7" stroke-width="1.5"/>
+<text x="30" y="734" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">The command runs</text>
+<rect x="16" y="764" width="348" height="124" rx="3" fill="#0c1715" stroke="#31453f" stroke-width="1"/>
+<text x="30" y="790" font-size="17" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif" font-weight="600">The line for cores</text>
+<text x="30" y="814" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">Who asked first stands first. A smaller</text>
+<text x="30" y="834" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">task may pass while a big one waits, but</text>
+<text x="30" y="854" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">after 2 minutes hardly any: only short</text>
+<text x="30" y="874" font-size="15" fill="#e4eeea" font-family="-apple-system,BlinkMacSystemFont,&quot;Segoe UI&quot;,&quot;Noto Sans&quot;,Helvetica,Arial,sans-serif">runs that Berth knows.</text>
 </svg>

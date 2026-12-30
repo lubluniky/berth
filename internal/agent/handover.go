@@ -200,14 +200,19 @@ func (a *Agent) stateLocked(pass passOn) (*handover, error) {
 	}
 	a.guard.Unlock()
 	for _, w := range a.waiters {
-		ask := w.ask
-		if ask != nil && ask.Prefer {
-			// Older readers reject this field. The next poll restores it.
+		// Older readers reject these fields. That its files are on their way is told by what it
+		// lacks, see adopt, and the next poll restores the rest. What had come before there was a
+		// box is lost to berth record.
+		x, ask, lacks := w.Waiter, w.ask, w.lacks
+		if x.Coming {
+			x.Coming, lacks = false, []string{api.WaitFiles}
+		}
+		if ask != nil && (ask.Prefer || ask.Coming) {
 			plain := *ask
-			plain.Prefer = false
+			plain.Prefer, plain.Coming = false, false
 			ask = &plain
 		}
-		h.Waiters = append(h.Waiters, heldWaiter{w.Waiter, w.diskGB, w.front, w.first, w.last, ask, w.lacks, w.lacked})
+		h.Waiters = append(h.Waiters, heldWaiter{x, w.diskGB, w.front, w.first, w.last, ask, lacks, w.lacked})
 	}
 	for id, l := range a.logs {
 		l.mu.Lock()
@@ -235,6 +240,23 @@ func (a *Agent) stateLocked(pass passOn) (*handover, error) {
 	return h, nil
 }
 
+// older leaves out what an agent from before does not know and would not take over with. A
+// sending that goes on is counted anew from when its box was ready; of one that has ended the
+// record does not say then what it held.
+func older(w api.Waited) api.Waited {
+	w.SendCoreS, w.SendMemGBS = nil, nil
+	return w
+}
+
+func olderDone(d *api.Done) *api.Done {
+	if d == nil {
+		return nil
+	}
+	c := *d
+	c.Waited, c.CoreRule, c.TimeoutS = older(c.Waited), "", 0
+	return &c
+}
+
 func (a *Agent) held(b *boxState, pass passOn) (*heldBox, error) {
 	if b.State == "creating" && !b.closing || b.moving {
 		return nil, errors.New("it is just being changed")
@@ -252,7 +274,7 @@ func (a *Agent) held(b *boxState, pass passOn) (*heldBox, error) {
 		low := b.memoryLow
 		h.MemoryLow = &low
 	}
-	h.Tally.All, h.Tally.Next, h.Tally.CPU, h.Tally.Freed = b.tally.all, b.tally.next, b.tally.cpu, b.tally.freed
+	h.Tally.All, h.Tally.Next, h.Tally.CPU, h.Tally.Freed = older(b.tally.all), older(b.tally.next), b.tally.cpu, b.tally.freed
 	if b.saving != nil {
 		h.Tries-- // the next one packs the result once more
 	}
@@ -262,13 +284,7 @@ func (a *Agent) held(b *boxState, pass passOn) (*heldBox, error) {
 			return known[e], nil
 		}
 		x := heldExec{ID: e.id, Req: e.req, Holder: e.req.Holder, Wanted: e.req.Wanted, Same: e.same, Pattern: e.pattern, Advice: e.advice, Started: e.started, Base: e.base, Stop: e.stop, Reason: e.reason, Begun: e.begun, Over: e.over,
-			Waited: e.waited, Queued: e.queued, Until: e.until, Front: e.front, Own: e.own, Expires: e.expires, Entered: e.entered, Given: e.given, Short: e.short, Alone: e.alone, Ran: e.ran, Crash: a.crashes.seen(e.crash)}
-		// Record-only fields are unknown to the strict rollback reader.
-		if e.done != nil {
-			d := *e.done
-			d.CoreRule, d.TimeoutS = "", 0
-			x.Done = &d
-		}
+			Waited: older(e.waited), Queued: e.queued, Until: e.until, Front: e.front, Own: e.own, Expires: e.expires, Entered: e.entered, Given: e.given, Short: e.short, Alone: e.alone, Ran: e.ran, Done: olderDone(e.done), Crash: a.crashes.seen(e.crash)}
 		if c := e.child; c != nil {
 			var err1, err2 error
 			x.PID = c.PID
@@ -387,7 +403,8 @@ func (a *Agent) adopt(h *handover) error {
 		a.killed[id] = guardKill{k.At, k.Why}
 	}
 	for _, w := range h.Waiters {
-		a.waiters[w.Waiter.RequestID] = &waiter{w.Waiter, w.DiskGB, w.Front, w.First, w.Last, w.Ask, w.Lacks, w.Lacked}
+		w.Waiter.Coming = slices.Contains(w.Lacks, api.WaitFiles) // only one whose files travel lacks them
+		a.waiters[w.Waiter.RequestID] = &waiter{w.Waiter, w.DiskGB, w.Front, w.First, w.Last, w.Ask, w.Lacks, w.Lacked, api.Waited{}, 0, nil}
 	}
 	for _, l := range h.Logs {
 		n, err := oldExecLog(filepath.Join(a.LogDir, l.ID+".log"), &l)
@@ -445,7 +462,7 @@ func (a *Agent) box(h *heldBox) (*boxState, error) {
 	b := &boxState{Box: h.Box, spec: h.Spec, pressure: h.Pressure, peer: h.Peer, hold: h.Hold, expires: h.Expires, hardStop: h.HardStop, created: h.Created, fail: h.Fail, execs: h.Execs,
 		choice: h.Choice, last: h.Last, closing: h.Closing, result: h.Result, reason: h.Reason, execReq: h.ExecReq, usage: h.Usage, layer: h.Layer, full: h.Full, noCache: h.NoCache,
 		sampled: h.Sampled, reqID: h.ReqID, procs: newProcWatch(),
-		tally: tally{h.Tally.All, h.Tally.Next, h.Tally.CPU, h.Tally.Freed},
+		tally: tally{all: h.Tally.All, next: h.Tally.Next, cpu: h.Tally.CPU, freed: h.Tally.Freed},
 		hands: hands{weight: h.Weight, late: h.Late, keeps: h.Keeps, own: h.Own, urgent: h.Urgent, front: h.Front, cores: h.Cores, leaves: h.Leaves, aims: h.Aims, unsure: h.Unsure, fails: h.Fails,
 			again: h.Again, asked: h.Asked, roomWait: h.RoomWait, readyAt: h.ReadyAt, idleAt: h.IdleAt, left: h.Left},
 		ready: make(chan struct{}), filling: make(chan struct{}, 1), cancel: make(chan struct{}), stopped: make(chan struct{}), gone: make(chan struct{})}

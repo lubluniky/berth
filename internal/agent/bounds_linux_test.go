@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,10 +54,26 @@ func (c *chatty) KillPack(id, key string) error {
 	return nil
 }
 
-// askWithoutEnd puts a question that never ends, and gives what came back.
-func askWithoutEnd(t *testing.T, a *Agent, id, query string) (int, string) {
+// tells is a question that says when the agent begins to read it.
+type tells struct {
+	io.ReadCloser
+	begins func()
+}
+
+func (h tells) Read(p []byte) (int, error) {
+	h.begins()
+	return h.ReadCloser.Read(p)
+}
+
+// askWithoutEnd puts a question that never ends, and gives what came back. begins is called when
+// the agent has found the box and reads.
+func askWithoutEnd(t *testing.T, a *Agent, id, query string, begins func()) (int, string) {
 	t.Helper()
-	s := httptest.NewServer(a.Handler(true, nil))
+	agent := a.Handler(true, nil)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = tells{r.Body, sync.OnceFunc(begins)}
+		agent.ServeHTTP(w, r)
+	}))
 	defer s.Close()
 	question, more := io.Pipe()
 	defer more.Close()
@@ -80,7 +97,7 @@ func TestTheAnswerAboutPiecesHasAnEnd(t *testing.T) {
 	a, _, _, id := filled(t)
 	c := &chatty{Runtime: a.RT, does: "exec head -c 64M /dev/zero"}
 	a.RT = c
-	if code, s := askWithoutEnd(t, a, id, ""); code == 200 || !strings.Contains(s, errTalks.Error()) {
+	if code, s := askWithoutEnd(t, a, id, "", func() {}); code == 200 || !strings.Contains(s, errTalks.Error()) {
 		t.Errorf("%d %.200s", code, s)
 	}
 	if n := c.wrote.Load(); n > askMost/sumLine {
@@ -103,7 +120,7 @@ func TestNoQuestionOutlivesItsBox(t *testing.T) {
 		}
 		_ = a.Close(id, "stopped", "")
 	}()
-	if code, s := askWithoutEnd(t, a, id, ""); code != 404 {
+	if code, s := askWithoutEnd(t, a, id, "", func() {}); code != 404 {
 		t.Errorf("%d %.200s", code, s)
 	}
 }
@@ -116,8 +133,8 @@ func TestNoQuestionToTheAgentOutlivesTheBox(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(rt.cache, key, tree.StorePath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	time.AfterFunc(200*time.Millisecond, func() { _ = a.Close(id, "stopped", "") })
-	if code, s := askWithoutEnd(t, a, id, "?store="+key); code != 404 {
+	closes := func() { go func() { _ = a.Close(id, "stopped", "") }() }
+	if code, s := askWithoutEnd(t, a, id, "?store="+key, closes); code != 404 {
 		t.Errorf("%d %.200s", code, s)
 	}
 }

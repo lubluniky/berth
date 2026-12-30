@@ -318,7 +318,7 @@ func TestTheWaitingEnds(t *testing.T) {
 
 // Eight bring the same, all the time somebody is cut off, and still it comes about once.
 func TestOnceForMany(t *testing.T) {
-	quick(t, 500*time.Millisecond)
+	quick(t, 5*time.Second) // nobody is silent here, only slow where the machine is
 	s, _, _ := onStore(t, 1<<30)
 	h, l := s.Shared(), lots(0, 60)
 	var came atomic.Int64

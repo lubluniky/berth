@@ -57,8 +57,8 @@ func fillHandover(v reflect.Value) {
 	}
 }
 
-// Use the real transfer path for the API objects shared with the
-// client. They may have client-only fields that must stay on the old side.
+// Use the real transfer path for the API objects shared with the client
+// and the record. They may have client-only fields that must stay on the old side.
 func fullHandover(t *testing.T) *handover {
 	t.Helper()
 	h := new(handover)
@@ -68,8 +68,8 @@ func fullHandover(t *testing.T) *handover {
 	a, _, _ := setup(t, newRT())
 	b := h.Boxes[0].Box
 	done := h.Boxes[0].Commands[0].Done
-	a.boxes[b.ID] = &boxState{Box: b, mine: &execState{done: done}}
-	a.waiters["x"] = &waiter{ask: h.Waiters[0].Ask}
+	a.boxes[b.ID] = &boxState{Box: b, mine: &execState{done: done}, tally: tally{all: h.Boxes[0].Tally.All, next: h.Boxes[0].Tally.Next}}
+	a.waiters["x"] = &waiter{Waiter: h.Waiters[0].Waiter, ask: h.Waiters[0].Ask}
 	a.mu.Lock()
 	sent, err := a.stateLocked(nil)
 	a.mu.Unlock()
@@ -77,11 +77,14 @@ func fullHandover(t *testing.T) *handover {
 		t.Fatal(err)
 	}
 	h.Boxes[0].Box = sent.Boxes[0].Box
+	h.Boxes[0].Tally.All, h.Boxes[0].Tally.Next = sent.Boxes[0].Tally.All, sent.Boxes[0].Tally.Next
+	// For this see TestFilesFirstCanGoBack.
+	h.Boxes[0].Commands[0].Waited = older(h.Boxes[0].Commands[0].Waited)
 	h.Boxes[0].Commands[0].Done = sent.Boxes[0].Commands[0].Done
-	if done.CoreRule == "" || done.TimeoutS == 0 {
+	if done.CoreRule == "" || done.TimeoutS == 0 || done.SendCoreS == nil {
 		t.Fatal("handover changed the original record")
 	}
-	h.Waiters[0].Ask = sent.Waiters[0].Ask
+	h.Waiters[0].Waiter, h.Waiters[0].Ask = sent.Waiters[0].Waiter, sent.Waiters[0].Ask
 	return h
 }
 

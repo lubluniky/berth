@@ -276,7 +276,7 @@ func (a *Agent) roomLocked(r *api.BoxRequest, now time.Time, mem, full int) (int
 // that could enter now. A box that can run right away never waits for this.
 func (a *Agent) lastPlaceLocked(now, place time.Time, cpu, room int, space memoryRoom) bool {
 	for _, w := range a.waiters {
-		if !w.ask.Prefer || !w.ask.LateCores || now.Sub(w.last) > stillThere || !w.place().Before(place) ||
+		if w.Coming || !w.ask.Prefer || !w.ask.LateCores || now.Sub(w.last) > stillThere || !w.place().Before(place) ||
 			w.CPU > room || w.CPU+cpu <= room || a.closedTo(w.Client, w.Agent) {
 			continue
 		}
@@ -344,6 +344,9 @@ func (a *Agent) barsLocked(now time.Time) (s bars) {
 	ever := a.everLocked()
 	s.whole = a.wholeTurnLocked(now, ever)
 	for id, w := range a.waiters {
+		if w.Coming { // it could not use the room yet
+			continue
+		}
 		whole := a.wholeCores(w.ask)
 		if whole && s.afterWhole(w.place()) {
 			continue
@@ -533,7 +536,7 @@ func (a *Agent) claimsLocked(now time.Time) []claim {
 	for id, w := range a.waiters {
 		// Cores are put by only for one that would be let in with them. Those inside have
 		// the memory that others wait for, and need cores to be done with it.
-		if w.ask.LateCores || now.Sub(w.last) > stillThere || bars.stop(false, w.place()) || now.Before(a.hears) || a.closedTo(w.Client, w.Agent) {
+		if w.Coming || w.ask.LateCores || now.Sub(w.last) > stillThere || bars.stop(false, w.place()) || now.Before(a.hears) || a.closedTo(w.Client, w.Agent) {
 			continue
 		}
 		if !a.waiterFitsLocked(w.ask, space) {
@@ -937,7 +940,7 @@ func (a *Agent) dropAllLocked(b *boxState, result, reason string) {
 // others. One that comes back says by itself how long it has waited.
 func (a *Agent) silentLocked(now time.Time) {
 	for id, w := range a.waiters {
-		if now.Sub(w.last) > waiterTTL {
+		if now.Sub(w.last) > waiterTTL && w.sending == 0 {
 			a.leaveLocked(id, api.LeftSilent)
 		}
 	}

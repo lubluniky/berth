@@ -229,6 +229,25 @@ func (f *fakeRunpod) count(call string) (n int) {
 	return n
 }
 
+// rented is how many machines were ever asked for.
+func (f *fakeRunpod) rented() (n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		if c == "POST /pods" {
+			n++
+		}
+	}
+	return n
+}
+
+// ends is how many machines there are and how many were deleted.
+func (f *fakeRunpod) ends() (left, deleted int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.pods), len(f.deleted)
+}
+
 func (f *fakeRunpod) execs() (n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -736,16 +755,19 @@ func TestGPUVia(t *testing.T) {
 	if g, _ := gpuGlance(t.Context(), cfg, 5*time.Second); len(g) != 1 || house.CallerEnv != "" && g[0].Client != "laptop" { // named by the way in, not by the caller
 		t.Errorf("%+v", g)
 	}
-	if err := GPURemove(t.Context(), cfg, id, "docs-y", false); err != nil || len(f.pods) != 0 {
-		t.Error(err)
+	err := GPURemove(t.Context(), cfg, id, "docs-y", false)
+	if left, deleted := f.ends(); err != nil || left != 0 || deleted != 1 {
+		t.Error(err, left, deleted)
 	}
+	f.mu.Lock()
 	f.tune = func(p *fakePod) { p.NoGuard = true }
+	f.mu.Unlock()
 	beforeExecs := f.execs()
 	ctx, stop := cancelWhen(t.Context(), 5*time.Second, func() bool { return f.execs() >= beforeExecs+10 })
 	defer stop()
-	err := GPUUp(ctx, cfg, upOptions, &bytes.Buffer{})
-	if !stop() || err == nil || len(f.pods) != 0 || len(f.deleted) != 2 {
-		t.Error("after Ctrl-C:", err, f.pods, f.deleted)
+	err = GPUUp(ctx, cfg, upOptions, &bytes.Buffer{})
+	if left, deleted := f.ends(); !stop() || err == nil || left != 0 || deleted != 2 {
+		t.Error("after Ctrl-C:", err, left, deleted)
 	}
 	// The line breaks: the other Mac hears nothing more and cleans up alone.
 	cmd := exec.Command(fw, "exec", "desk", "--stdin", "--", "berth", "gpu", "broker")
@@ -756,13 +778,13 @@ func TestGPUVia(t *testing.T) {
 	}
 	q, _ := json.Marshal(gpuRequest{Op: "up", ID: "gpu-123456", Agent: "docs-y", Type: "a4000", Cloud: "auto", Count: 1, DiskGB: 20, Image: "x", IdleS: 1800, WaitS: 60, Pubkey: fakeHost})
 	_, _ = in.Write(append(q, '\n'))
-	for end := time.Now().Add(10 * time.Second); f.count("POST /pods") < 3 && time.Now().Before(end); {
+	for end := time.Now().Add(10 * time.Second); f.rented() < 3 && time.Now().Before(end); { // and not one more look into the second
 		time.Sleep(5 * time.Millisecond)
 	}
 	in.Close()
 	_ = cmd.Wait()
-	if len(f.pods) != 0 {
-		t.Error("a machine stays when the line breaks")
+	if left, deleted := f.ends(); left != 0 || deleted != 3 {
+		t.Errorf("the line breaks: %d machines stay, %d were deleted", left, deleted)
 	}
 }
 

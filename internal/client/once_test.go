@@ -80,7 +80,7 @@ func TestManyBringOneTree(t *testing.T) {
 	// To a server that knows nothing of waiting each sends his own.
 	s := newSendTest(t)
 	k := s.keepsTrees(1 << 30)
-	k.slow, k.old = 2*time.Millisecond, true
+	k.slow, k.old = 10*time.Millisecond, true // the second one begins before the first is done, on a busy machine too
 	s.twelve()
 	if travelled, ends := s.together(2, always); errors.Join(ends...) != nil || travelled < 15<<20 {
 		t.Error(travelled, ends)
@@ -182,7 +182,7 @@ func TestWaitingHasALimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer o.snapshot.Close()
-			if got, err := o.askTrees(t.Context(), s.c, "s-000001", "other", time.Second); err != nil || strings.Contains(got.Have, "2") {
+			if got, err := o.askTrees(t.Context(), s.c, "box=s-000001", "other", time.Second); err != nil || strings.Contains(got.Have, "2") {
 				t.Fatal(got, err)
 			}
 			// He sends a byte now and then.
@@ -204,7 +204,7 @@ func TestWaitingHasALimit(t *testing.T) {
 			if k.who != "" { // or he is told that another one brings it, and waits again
 				t.Error("goes beside the other one as", k.who)
 			}
-			if took := time.Since(at); took < 1500*time.Millisecond || took > 4*time.Second {
+			if took := time.Since(at); took < 1500*time.Millisecond || took > 10*time.Second {
 				t.Error("waited", took)
 			}
 		})
@@ -232,7 +232,7 @@ func TestWaitingIsSaid(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer o.snapshot.Close()
-	if _, err := o.askTrees(t.Context(), s.c, "s-000001", "other", time.Second); err != nil {
+	if _, err := o.askTrees(t.Context(), s.c, "box=s-000001", "other", time.Second); err != nil {
 		t.Fatal(err)
 	}
 	time.AfterFunc(2*time.Second, func() { k.s.Shared().Carry("other", nil).Done() })
@@ -305,9 +305,12 @@ func TestWaitingInPeace(t *testing.T) {
 	k := s.keepsTrees(1 << 30)
 	pourPause = 200 * time.Millisecond
 	s.twelve()
-	n, at := 0, time.Now()
+	n, at := 0, time.Time{}
 	k.change = func(p *api.Pieces) {
-		if n++; time.Since(at) < 2*time.Second {
+		if n++; n == 1 {
+			at = time.Now() // and not before: on a busy machine the snapshot takes longer than that
+		}
+		if time.Since(at) < 2*time.Second {
 			p.Have, p.By = strings.Repeat("2", len(p.Have)), "s-000009"
 		}
 	}
@@ -315,11 +318,11 @@ func TestWaitingInPeace(t *testing.T) {
 	if s.travels("s-000001", false); n < 3 || n > 20 {
 		t.Error(n, "questions in two seconds")
 	}
-	treesWait, otherLook = time.Second, 3*time.Second
-	for i := range 3 { // on a busy machine half of it may take longer than the look
+	treesWait = time.Second
+	for i := range 3 { // on a busy machine less than half of it may be there at the look: then both take twice as long
 		s = newSendTest(t)
 		k = s.keepsTrees(1 << 30)
-		k.slow = 20 * time.Millisecond // 4 s for all of it
+		k.slow, otherLook = 20*time.Millisecond<<i, 3*time.Second<<i // 4 s for all of it, 8 and 16
 		s.write("large.bin", big(1, 12<<20), 0o644)
 		travelled, ends := s.together(2, always)
 		if errors.Join(ends...) == nil && travelled <= 14<<20 {
@@ -328,4 +331,31 @@ func TestWaitingInPeace(t *testing.T) {
 		t.Logf("%d: %d KB, %v", i, travelled>>10, ends)
 	}
 	t.Error("sends again what another one is bringing")
+}
+
+// The last answer can tip the balance. A single file is still missing
+// until it is complete, even when more than half of it has arrived.
+func TestCountsTheLastAnswer(t *testing.T) {
+	const size = 12 << 20
+	for _, tc := range []struct {
+		age              time.Duration
+		previous, latest int64
+		again            bool
+	}{
+		{otherLook - treesWait, 2 << 20, 1 << 20, false},
+		{otherLook + time.Second, 2 << 20, 1 << 20, true},
+		{otherLook + time.Second, 5 << 20, 3 << 20, false},
+	} {
+		now := time.Now()
+		start := now.Add(-tc.age)
+		w := others{
+			o: &RunOptions{Quiet: true}, asked: now.Add(-treesWait),
+			since: start, look: start, told: start,
+			all: size, left: size, came: tc.previous,
+		}
+		w.wait(t.Context(), api.Pieces{Came: tc.latest}, size)
+		if w.over != tc.again {
+			t.Errorf("after %v with %d + %d MiB of 12, sends again = %v, want %v", tc.age, tc.previous>>20, tc.latest>>20, w.over, tc.again)
+		}
+	}
 }

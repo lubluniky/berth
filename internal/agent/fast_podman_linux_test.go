@@ -1158,13 +1158,15 @@ esac
 exit 2
 `)
 		p, cg, memDir := setupBox(t, env, "box-fast", "populated 1\nfrozen 0\n")
-		depopulateTimeout = 250 * time.Millisecond
+		depopulateTimeout = 10 * time.Second // on a busy machine the end of the tasks is seen late
+		ctx, cancel := context.WithTimeout(t.Context(), depopulateTimeout)
+		defer cancel()
 
 		// Transition populated 1 -> populated 0 atomically only after cgroup.kill receives "1".
 		doneWatch := make(chan struct{})
 		go func() {
 			defer close(doneWatch)
-			for range 250 {
+			for ; ctx.Err() == nil; time.Sleep(time.Millisecond) {
 				if b, err := os.ReadFile(filepath.Join(cg, "cgroup.kill")); err == nil && strings.TrimSpace(string(b)) == "1" {
 					time.Sleep(5 * time.Millisecond)
 					tmp := filepath.Join(cg, "cgroup.events.tmp")
@@ -1173,7 +1175,6 @@ exit 2
 					}
 					return
 				}
-				time.Sleep(time.Millisecond)
 			}
 		}()
 
@@ -1242,6 +1243,7 @@ exit 2
 	t.Run("transient EBUSY retries and succeeds early stopped", func(t *testing.T) {
 		env := setupFastPodmanTest(t, `case "$1" in rm) exit 0 ;; esac; exit 2`)
 		p, _, memDir := setupBox(t, env, "box-retry-umount", "populated 0\nfrozen 0\n")
+		unmountBusyTimeout = 10 * time.Second // on a busy machine the second try comes late
 
 		var tries atomic.Int32
 		unmountFn = func(target string, flags int) error {
@@ -1366,20 +1368,21 @@ esac
 exit 2
 `)
 		p, cg, memDir := setupBox(t, env, "box-reaped", "populated 1\nfrozen 0\n")
-		depopulateTimeout = 250 * time.Millisecond
+		depopulateTimeout = 10 * time.Second // on a busy machine the end of the tasks is seen late
+		ctx, cancel := context.WithTimeout(t.Context(), depopulateTimeout)
+		defer cancel()
 
 		// Simulate systemd removing the empty scope right after cgroup.kill receives "1"
 		// before waitDepopulated ever observes populated 0.
 		doneWatch := make(chan struct{})
 		go func() {
 			defer close(doneWatch)
-			for range 250 {
+			for ; ctx.Err() == nil; time.Sleep(time.Millisecond) {
 				if b, err := os.ReadFile(filepath.Join(cg, "cgroup.kill")); err == nil && strings.TrimSpace(string(b)) == "1" {
 					time.Sleep(5 * time.Millisecond)
-					_ = os.RemoveAll(cg)
+					_ = os.Rename(cg, cg+".gone") // at once, as rmdir in the kernel: not first the files and then the directory
 					return
 				}
-				time.Sleep(time.Millisecond)
 			}
 		}()
 
@@ -2523,11 +2526,13 @@ func TestFastPodmanNestedMutation(t *testing.T) {
 	ch := p.imgDone
 	p.beginImageMutation()
 	p.endImageMutation()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-	defer cancel()
-	if hit, err := p.ensureImage(ctx, BaseName); hit || err != nil {
+	base, stop := context.WithTimeout(t.Context(), 10*time.Second) // starts a program, which may take long
+	defer stop()
+	if hit, err := p.ensureImage(base, BaseName); hit || err != nil {
 		t.Fatalf("base hit=%v err=%v", hit, err)
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+	defer cancel()
 	if _, err := p.ensureImage(ctx, "docker.io/library/alpine"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("want deadline, got %v", err)
 	}

@@ -21,15 +21,17 @@ import (
 // engine is a container engine without containers. Each command goes on until its box ends,
 // or, if it has run before, for a moment.
 type engine struct {
-	mu   sync.Mutex
-	gone map[string]chan struct{}
-	runs []string
+	mu    sync.Mutex
+	gone  map[string]chan struct{}
+	runs  []string
+	boxes []string // all that were ever made
 }
 
 func (e *engine) Create(_ context.Context, s agent.BoxSpec) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.gone[s.ID] = make(chan struct{})
+	e.boxes = append(e.boxes, s.ID)
 	return nil
 }
 
@@ -80,6 +82,8 @@ func (e *engine) Cgroup(string) string          { return "" }
 func (e *engine) List() ([]string, error)       { return nil, nil }
 
 func (e *engine) began() []string { e.mu.Lock(); defer e.mu.Unlock(); return slices.Clone(e.runs) }
+
+func (e *engine) made() []string { e.mu.Lock(); defer e.mu.Unlock(); return slices.Clone(e.boxes) }
 
 type quiet struct{}
 

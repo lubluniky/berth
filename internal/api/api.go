@@ -145,6 +145,9 @@ type Waiter struct {
 	MemMB     int      `json:"mem_mb"`
 	SinceMS   int64    `json:"since_ms"`
 	Machines  []string `json:"machines"`
+	// Coming says that its files are on their way to this server. Until they are there it takes
+	// no room and holds none back from others, but its place in the queue stays.
+	Coming bool `json:"coming,omitempty"`
 	// Box is set for a command that waits for cores: its files are there already. RequestID
 	// is then the id of the command.
 	Box string `json:"box,omitempty"`
@@ -306,6 +309,8 @@ const (
 	Survive   = "survive"    // a command that has started outlives its client: berth fetch
 	Trees     = "trees"      // one store for the pieces of all trees
 	TreesWait = "trees-wait" // who asks can wait for pieces that somebody else is sending
+	// FilesFirst: a request that waits for room can bring its files already, see BoxRequest.Coming.
+	FilesFirst = "files-first"
 )
 
 // LongLived is the command of a box that is made without one (berth up).
@@ -340,6 +345,9 @@ type BoxRequest struct {
 	// WaitedMS is how long the client has waited so far, here or elsewhere. An agent that
 	// has forgotten its queue in a restart puts it back in its place.
 	WaitedMS int64 `json:"waited_ms,omitempty"`
+	// Coming asks for a place in the queue and for no box yet: the client brings the files first,
+	// under the RequestID. Where there would be room the answer is "files" instead of "full".
+	Coming bool `json:"coming,omitempty"`
 	// Choice is remembered with a kept box, for berth push from any Mac.
 	Choice *Choice `json:"choice,omitempty"`
 
@@ -419,7 +427,7 @@ type ExecReply struct {
 
 // Fail is the body of every non-2xx reply.
 type Fail struct {
-	Code string `json:"code"` // full, draining, pressured, never-fits, bad-request, denied, not-found, busy, taken, image, unsupported, internal
+	Code string `json:"code"` // full, files, draining, pressured, never-fits, bad-request, denied, not-found, busy, taken, image, unsupported, internal
 	Msg  string `json:"error"`
 }
 

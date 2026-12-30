@@ -144,6 +144,12 @@ type Waited struct {
 	SendFromMS int64 `json:"send_from_ms,omitempty"`
 	SendToMS   int64 `json:"send_to_ms,omitempty"`
 	SendBytes  int64 `json:"send_bytes,omitempty"`
+	// What the box kept from others from the moment it was ready until its files were in it: the
+	// cores it was promised or had, times seconds, and its memory in GB times seconds. Of files
+	// that came before there was a box only the laying out is in it. Missing: nothing came, or the
+	// agent is older.
+	SendCoreS  *float64 `json:"send_core_s,omitempty"`
+	SendMemGBS *float64 `json:"send_mem_gb_s,omitempty"`
 	// CoresWaitMS is the wait for cores with the files already there.
 	CoresWaitMS int64 `json:"cores_wait_ms,omitempty"`
 }
@@ -154,4 +160,5 @@ const (
 	WaitMemory = "memory"
 	WaitDisk   = "disk"
 	WaitOlder  = "older" // there was room, kept for a task that has waited longer
+	WaitFiles  = "files" // there was room, and its files were not there yet
 )

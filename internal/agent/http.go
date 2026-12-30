@@ -356,7 +356,7 @@ func (a *Agent) fill(w http.ResponseWriter, r *http.Request, how string, from *m
 	if _, f := a.usable(id, holder); f != nil {
 		return f // it was somebody else's turn, and may be somebody else's box now
 	}
-	defer a.sending(id, r)()
+	defer a.sending(id, nil, r)()
 	end, begun := func() {}, false
 	defer func() {
 		if !begun {

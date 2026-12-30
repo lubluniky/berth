@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os/exec"
@@ -40,7 +41,7 @@ func Dial(s Server, client string) *Conn {
 	var mu sync.Mutex // a dial begins before the end or not at all: Add must not meet Wait
 	dials := &sync.WaitGroup{}
 	dial := dialShell
-	t := &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 60 * time.Second, DisableCompression: true, Proxy: nil}
+	t := &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 60 * time.Second, ExpectContinueTimeout: time.Minute, DisableCompression: true, Proxy: nil}
 	if s.Addr != "" && !(s.UseShell && len(s.Shell) > 0) {
 		d := net.Dialer{Timeout: 5 * time.Second, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 4}}
 		dial = func(ctx context.Context, _ []string) (net.Conn, error) {
@@ -188,10 +189,22 @@ func (c *Conn) Close() {
 // ErrLink wraps every failure to reach the agent, as opposed to an answer from it.
 var ErrLink = errors.New("no link")
 
+// whenAsked is a func() in the context of a request. Its body goes off when the server begins to
+// read it, and the func is called then. That is the way of HTTP for "Expect: 100-continue"; a
+// server of Go says it by itself.
+type whenAsked struct{}
+
 func (c *Conn) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	asked, _ := ctx.Value(whenAsked{}).(func())
+	if asked != nil {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{Got100Continue: asked})
+	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://"+c.Server.Name+path, body)
 	if err != nil {
 		return nil, err
+	}
+	if asked != nil {
+		req.Header.Set("Expect", "100-continue")
 	}
 	req.Header.Set(api.Header, "1")
 	req.Header.Set(api.ClientHeader, c.Client)

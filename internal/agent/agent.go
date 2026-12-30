@@ -233,6 +233,9 @@ type waiter struct {
 	ask         *api.BoxRequest
 	lacks       []string                 // what was missing at the last refusal
 	lacked      map[string]time.Duration // and for how long since the first
+	sent        api.Waited               // what has come for it already
+	sending     int                      // transfers under way: its client is not silent
+	left        chan struct{}            // closed when it is called off or forgotten, if anybody wants to know
 }
 
 type Agent struct {
@@ -703,7 +706,13 @@ func (a *Agent) Reserve(peer string, r api.BoxRequest) (*api.Box, *api.Fail) {
 			ask.Prefer = r.Prefer
 			me.ask = &ask
 		}
-		me.refused(now, a.lacks(&size, room, mem, available, disk))
+		lacks := a.lacks(&size, room, mem, available, disk)
+		if me.Client == peer { // another machine may know the name, but the files are not its
+			if me.Coming = r.Coming; f.Code == "files" {
+				lacks = []string{api.WaitFiles}
+			}
+		}
+		me.refused(now, lacks)
 		me.last = now
 		a.dispatchLocked() // idle boxes may have cores for it
 		return nil, f
@@ -735,6 +744,9 @@ func (a *Agent) Reserve(peer string, r api.BoxRequest) (*api.Box, *api.Fail) {
 	if (bars.stop(late, place) || lastPlace) && !selfTest {
 		return refuse(api.Failf("full", "%s keeps the free room for a task that has waited longer", a.Cfg.Name))
 	}
+	if r.Coming && len(a.filesFirst()) > 0 { // else its client goes on inside the box
+		return refuse(api.Failf("files", "%s has room and waits for the files", a.Cfg.Name))
+	}
 	base, ok := a.uidLocked(r.CacheKey)
 	if !ok {
 		return nil, api.Failf("internal", "%s ran out of user id ranges", a.Cfg.Name)
@@ -762,7 +774,7 @@ func (a *Agent) Reserve(peer string, r api.BoxRequest) (*api.Box, *api.Fail) {
 	}
 	b.pastMB = prediction
 	b.choice = r.Choice
-	b.spec.Vouched = r.Foreign != nil && !*r.Foreign
+	b.spec.Vouched = vouched(&r)
 	b.hold = lease
 	b.hardStop = now.Add(keepMax)
 	if r.Keep {
@@ -771,6 +783,7 @@ func (a *Agent) Reserve(peer string, r api.BoxRequest) (*api.Box, *api.Fail) {
 	}
 	b.setExpires(now.Add(lease)) // the hold starts once the client has seen the box ready
 	b.waited(me, now)
+	b.tally.heldTo = now
 	a.boxes[id] = b
 	select {
 	case a.taken <- struct{}{}:
@@ -1741,6 +1754,7 @@ func (a *Agent) Tick() {
 		}
 		if b != nil && !b.closing && u.CPUSeconds > 0 {
 			t := a.Now()
+			a.holdsLocked(b, t)
 			if dt := t.Sub(b.sampled).Seconds(); !b.sampled.IsZero() && dt > 0 {
 				b.quietCPU = b.State == "idle" && b.cur == nil && b.prep == nil && len(b.queue) == 0 && len(b.filling) == 0 && u.CPUSeconds == b.usage.CPUSeconds
 				b.CPUUsed = float64(int(max(0, u.CPUSeconds-b.usage.CPUSeconds)/dt*100)) / 100
@@ -1908,7 +1922,7 @@ func (a *Agent) Status() api.ServerStatus {
 	}
 	m.DiskTasksGB = min(m.DiskTasksGB>>10, pool)
 	m.DiskStoreGB = pool - m.DiskTasksGB
-	s := api.ServerStatus{Swapped: a.swapped, Machine: m, Boxes: []api.Box{}, Queue: []api.Waiter{}, History: []api.Done{}, Clients: []api.Machine{}, Features: append(a.features(), a.canTrees()...)}
+	s := api.ServerStatus{Swapped: a.swapped, Machine: m, Boxes: []api.Box{}, Queue: []api.Waiter{}, History: []api.Done{}, Clients: []api.Machine{}, Features: slices.Concat(a.features(), a.canTrees(), a.filesFirst())}
 	for _, b := range a.boxes {
 		if !b.isStopped() { // its cores may have another task already
 			c := b.Box

@@ -75,14 +75,14 @@ The window in the first picture is optional. It is for Macs with Apple silicon: 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/way-dark.svg">
-  <img src="docs/img/way-light.svg" width="440" alt="Berth packs the work tree on the Mac, asks all servers, takes room at the best one and sends the pieces of files it lacks. The server books memory and disk, starts a container, gives it cores, runs the command and removes the container. Output, exit code and the files you asked for come back.">
+  <img src="docs/img/way-light.svg" width="440" alt="Berth packs the work tree on the Mac, asks all servers, sends the best one the pieces of files it lacks and takes room there. The server books memory and disk, starts a container, gives it cores, runs the command and removes the container. Output, exit code and the files you asked for come back.">
 </picture>
 
-**Is there room?** Memory and disk are booked for the whole life of a task. On a server that is there for tasks, cores are booked only when the command is due.
+**Is there room?** The files go first, and while they travel the task holds no cores, no memory and no disk of its own. Less than 4 MB goes after the booking instead. From then on memory and disk are booked until the task is gone. On a server that is there for tasks, cores are booked only when the command is due.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/room-dark.svg">
-  <img src="docs/img/room-light.svg" width="440" alt="First memory and disk: if they are short, the task asks again every two seconds. Then its files travel. Then cores: if they are short, the command waits in its container. Who asked first stands first in the line.">
+  <img src="docs/img/room-light.svg" width="440" alt="First the files travel, and the task holds nothing meanwhile. Then memory and disk: if they are short, the task asks again every two seconds. Then cores: if they are short, the command waits in its container. Who asked first stands first in the line.">
 </picture>
 
 **What tasks share.** This is a server that is there for tasks only. A `--guest` never keeps files in memory and shares no cores.

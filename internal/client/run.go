@@ -144,6 +144,7 @@ type runner struct {
 	waited  time.Duration    // for room and for cores since then: that comes off --wait
 	last    bool             // it has waited long enough: only cores that are free now will do
 	told    map[string]bool  // boxes that remind has named
+	early   early            // files that go before the task
 
 	tooSmall bool                       // a preferred server in bad refused the size
 	pending  map[string]<-chan struct{} // until the late booking there has been withdrawn
@@ -482,7 +483,11 @@ type candidate struct {
 	inBox bool      // can take the files while the task waits for cores
 	ready bool      // open and reports enough free room, including cores
 	no    *api.Fail // asking it for a box is no use now
+	nr    int       // its place in the round
 }
+
+// atOnce says that a box there comes with cores, and not with a place in the queue for them.
+func (c candidate) atOnce() bool { return !c.late || c.now }
 
 const (
 	// rankGrace is how long the other servers get once a main one has answered that can
@@ -556,7 +561,7 @@ func (r *runner) rank(ctx context.Context, first ...string) (list []candidate, p
 			replies <- reply{n, s, err, silent != ""}
 		})
 	}
-	var grace, patience <-chan time.Time
+	var grace, patience, arrived <-chan time.Time
 	goOn := func() {
 		for _, n := range slices.Sorted(maps.Keys(open)) {
 			why := n + " has not answered yet"
@@ -611,7 +616,7 @@ func (r *runner) rank(ctx context.Context, first ...string) (list []candidate, p
 			accepts := r.o.open(&a.s.Machine)
 			ready := accepts && (now || a.s.Machine.Free == nil)
 			room := ready || accepts && r.takes(a.s.Machine.Free, false)
-			list = append(list, candidate{r.conns[a.name], v, guest, a.s.Features, late, late && now, late && room, ready, no})
+			list = append(list, candidate{r.conns[a.name], v, guest, a.s.Features, late, late && now, late && room, ready, no, 0})
 			// A quick answer from a spare server is no reason to pass over a main one.
 			if accepts && !guest {
 				if grace == nil && room { // older agents do not say
@@ -623,6 +628,12 @@ func (r *runner) rank(ctx context.Context, first ...string) (list []candidate, p
 		case <-grace:
 			goOn()
 		case <-patience:
+			goOn()
+		case x := <-r.early.news:
+			if r.early.hear(x) { // the link is free now, so who still says nothing is not just slow
+				arrived = time.After(time.Second)
+			}
+		case <-arrived:
 			goOn()
 		case <-ctx.Done():
 			return nil, nil
@@ -758,6 +769,11 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 	clear(r.unsure)
 	clear(r.late) // of a search that ended long ago
 	r.mu.Unlock()
+	r.early.begin(r)
+	defer r.early.stop()
+	var list []candidate
+	var problems []string
+	again := false // something has arrived: ask at once, and nobody how they are
 	leave := func(except string) {
 		// Tell the servers that did not get the task, so they do not hold room for it.
 		// One of them may be down by now, so the task does not wait for this.
@@ -774,13 +790,16 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 			}
 			return nil, nil, exitf(ExitNoRoom, "no servers are configured on this machine (berth server add)")
 		}
-		var first []string
-		// With a short wait there is no reason to contact others unless
-		// every preferred server has definitively refused the task.
-		if o.Wait <= delay && !sizeFallback {
-			first = o.Prefer
+		if !again {
+			var first []string
+			// With a short wait there is no reason to contact others unless
+			// every preferred server has definitively refused the task.
+			if o.Wait <= delay && !sizeFallback {
+				first = o.Prefer
+			}
+			list, problems = r.rank(ctx, first...)
 		}
-		list, problems := r.rank(ctx, first...)
+		again = false
 		if ctx.Err() != nil {
 			leave("")
 			return nil, nil, exitf(130, "interrupted")
@@ -788,11 +807,16 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 		r.reread() // as late as possible: from here on they are asked for room
 		var why []string
 		fits := false
+		r.early.round(list)
 		narrow := len(o.Prefer) > 0 && !sizeFallback && (o.Wait <= delay || time.Since(start) < delay)
 		order, outside := r.placements(list, narrow, sizeFallback)
 		// A slow alternative must not hold up admission to the original queue.
 		probeUntil := time.Now().Add(time.Second)
-		for _, cand := range order {
+		todo := r.early.order(order)
+	asking:
+		for len(todo) > 0 {
+			cand := todo[0]
+			todo = todo[1:]
 			c := cand.c
 			if ctx.Err() != nil {
 				break // the booking before was heard out, and there will be no other
@@ -800,6 +824,11 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 			if r.conns[c.Server.Name] != c {
 				continue
 			}
+			only, skip := r.early.hold(cand)
+			if skip {
+				continue
+			}
+			cand.now = cand.now || only
 			box := &api.Box{}
 			var err error
 			if cand.no != nil {
@@ -814,27 +843,36 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 						continue
 					}
 				}
-				req.CoresNow = cand.now
-				req.Prefer = outside && cand.now && !r.atOnce()
+				req.CoresNow, req.Coming = cand.now, r.early.coming(cand)
+				req.Prefer = (outside || only) && cand.now && !r.atOnce()
 				req.WaitedMS = time.Since(start).Milliseconds()
-				if cand.ready && !sizeFallback && len(o.Prefer) > 0 && !slices.Contains(o.Prefer, n) {
+				asked := time.Now()
+				var cleaned <-chan struct{}
+				until := probeUntil // the second for probes is one for all of them, but only for them
+				if at, _ := r.early.sending(); cand.ready && !sizeFallback && n != at && len(o.Prefer) > 0 && !slices.Contains(o.Prefer, n) {
 					wait := time.Until(probeUntil)
 					if wait <= 0 {
 						continue
 					}
-					var cleaned <-chan struct{}
 					err, cleaned = r.probe(ctx, c, req, box, wait)
-					if cleaned != nil {
-						r.pending[n] = cleaned
-						delete(r.queued, n)
-						delete(r.unsure, n)
-						why = append(why, n+" was slow to answer")
-						continue
-					}
 				} else {
 					l, done := linger(ctx, parting)
 					err = c.Call(l, 15*time.Second, "POST", "/v1/box", req, box)
 					done()
+					until = time.Now().Add(time.Second)
+				}
+				if cleaned != nil || err != nil && api.CodeOf(err) == "" {
+					if r.early.on() {
+						todo, probeUntil = r.early.rest(cand, todo), until
+					}
+					r.early.turnOff(asked)
+				}
+				if cleaned != nil {
+					r.pending[n] = cleaned
+					delete(r.queued, n)
+					delete(r.unsure, n)
+					why = append(why, n+" was slow to answer")
+					continue
 				}
 				r.unsure[c.Server.Name] = err != nil && api.CodeOf(err) == ""
 				if r.unsure[c.Server.Name] {
@@ -845,17 +883,19 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 				err = api.Failf("denied", "%s answered with a wrong task id", c.Server.Name)
 			}
 			if err == nil {
+				r.early.stop()
 				leave(c.Server.Name)
+				w := time.Since(began) - r.early.sent
 				if len(o.Prefer) > 0 && !slices.Contains(o.Prefer, c.Server.Name) {
 					if sizeFallback {
 						note("%s cannot fit this task; using %s instead", strings.Join(o.Prefer, ", "), c.Server.Name)
 					} else {
 						note("waited %s for %s; using %s instead", time.Since(start).Round(time.Second), strings.Join(o.Prefer, ", "), c.Server.Name)
 					}
-				} else if w := time.Since(began); w > 3*time.Second {
+				} else if w > 3*time.Second {
 					note("waited %s", w.Round(time.Second))
 				}
-				r.guest, r.can, r.stood, r.waited = cand.guest, cand.can, true, time.Since(began)
+				r.guest, r.can, r.stood, r.waited = cand.guest, cand.can, true, w
 				if cand.guest && !o.Quiet {
 					note("%s is a spare server: its own services come first and may stop the task", c.Server.Name)
 				}
@@ -871,9 +911,15 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 				}
 				r.bad[c.Server.Name] = err.Error()
 				continue
+			case "files":
+				r.queued[c.Server.Name] = c
+				if r.early.offered(cand) {
+					break asking // nobody else would have it sooner
+				}
 			case "full":
 				fits = true
 				r.queued[c.Server.Name] = c
+				r.early.full(cand, req.Coming)
 				if cand.now && !r.atOnce() && !outside {
 					continue // it is asked again without that
 				}
@@ -888,9 +934,13 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 			leave("")
 			return nil, nil, exitf(130, "interrupted")
 		}
+		if r.early.act(ctx) {
+			again = true
+			continue
+		}
 		never := slices.Sorted(maps.Values(r.bad))
 		why = slices.Concat(why, problems, never)
-		waited := time.Since(began)
+		waited := time.Since(began) - r.early.sent
 		if len(r.conns) == 0 {
 			continue
 		}
@@ -916,23 +966,28 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 		// An unreachable preferred server must not exhaust the brief
 		// link timeout before we have tried the rest of the fleet.
 		widening := narrow && o.Wait > delay && r.hasServer(false)
-		if !r.stood && !widening {
+		if !r.stood && !widening && !(r.early.on() && r.early.roomOn != "") {
 			limit = min(limit, r.brief)
 			if sizeFallback {
 				limit = 0 // too large on the named servers, no other queue available
 			}
 		}
-		if waited >= limit {
+		if waited >= limit && !r.early.going() {
+			if r.early.giveUp() {
+				continue
+			}
 			leave("")
 			if r.last {
 				return nil, nil, exitf(ExitNoRoom, "no server has %d cores at once: %s", o.CPU, strings.Join(why, "; "))
 			}
 			return nil, nil, exitf(ExitNoRoom, "no room after %s: %s", waited.Round(time.Second), strings.Join(why, "; "))
 		}
-		if !said {
+		if r.early.going() {
+			// It says itself what it does.
+		} else if !said {
 			note("waiting for room, up to %s: %s", limit, strings.Join(why, "; "))
 			said = true
-		} else if !fits && r.stood && !alone {
+		} else if !fits && len(r.early.offers) == 0 && r.stood && !alone {
 			note("no server takes tasks at the moment, still waiting, up to %s in all: %s", limit, strings.Join(why, "; "))
 			alone = true
 		}
@@ -945,6 +1000,8 @@ func (r *runner) acquire(ctx context.Context) (*Conn, *api.Box, error) {
 		}
 		select {
 		case <-ctx.Done():
+		case x := <-r.early.news:
+			again = r.early.hear(x)
 		case <-time.After(pause):
 		}
 	}

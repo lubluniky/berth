@@ -202,7 +202,7 @@ func (a *Agent) emptyWantedLocked(now time.Time) bool {
 		}
 	}
 	for _, w := range a.waiters {
-		if w.ask.Alone() && now.Sub(w.last) <= stillThere && !(a.wholeCores(w.ask) && a.wholeBlockedLocked(w.CPU)) {
+		if !w.Coming && w.ask.Alone() && now.Sub(w.last) <= stillThere && !(a.wholeCores(w.ask) && a.wholeBlockedLocked(w.CPU)) {
 			return true
 		}
 	}
