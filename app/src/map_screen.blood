@@ -152,7 +152,7 @@ priv fn chip_of(m: Machine, a: App, s: Snapshot) -> Chip {
     for x in s.machines { if x.is_self { from_here = name_of(x, 16) } }
     Chip {
         key: machine_key(m.name), id: m.name.clone(), rect: ui.Rect.new(0.0, 0.0, shape.w, shape.h), shape, small: false, dashed: false
-        name: name_of(m, 24), role: l.role(role_of(m)), kind: role_of(m), trouble: bad
+        name: name_of(m, 24), role: role_word(l, m), kind: role_of(m), trouble: bad
         load: "${if old { "?" } else { l.tenth(m.cpu_used) }} ${l.out_of(l.num(m.cpu_total))}"
         cores: move cells, gigs: move gigs, free: if total > taken { total - taken } else { 0 }
         mem: "${if old { "?" } else { l.tenth(m.mem_used_mb / 1024.0) }} ${l.of_gb(whole_gb(m.mem_total_mb))}"

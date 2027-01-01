@@ -88,11 +88,12 @@ priv fn put_cores(mut into: Vec<Fact>, a: App, cpus: str, cpu: f64, machine: str
 priv fn job_row(j: Job, a: App, s: Snapshot) -> Row {
     let from = if j.started_ms > 0 { j.started_ms } else { j.created_ms }
     let lost = lost_since(j, s) is .Some(_)
+    let soon = lost && is_awaited(j, s)
     Row {
         id: j.id.clone(), name: short_id(j.id, j.machine), hue: a.hue_of(j.project), who: who(a, j.agent, j.client, j.machine)
         what: if j.command.is_empty() { a.lang.holds_place() } else { command_of(j.command) }
         clock: ""
-        time: if lost { a.lang.no_link() } else if from > 0 { lasted_short(a.lang, s.time_ms - from) } else { "" }, bad: lost || !j.error.is_empty()
+        time: if soon { a.lang.connecting() } else if lost { a.lang.no_link() } else if from > 0 { lasted_short(a.lang, s.time_ms - from) } else { "" }, bad: (lost && !soon) || !j.error.is_empty()
     }
 }
 
@@ -173,7 +174,7 @@ priv fn job_low(mut out: Low, a: App, j: Job, s: Snapshot, stale: bool) {
         "removing" => l.leaving()
         _ => l.state_unknown()
     }
-    if lost is .Some(t) { out.state = l.job_lost(l.ago(s.time_ms, t)); out.bad = true }
+    if lost is .Some(t) { if is_awaited(j, s) { out.state = l.connecting() } else { out.state = l.job_lost(l.ago(s.time_ms, t)); out.bad = true } }
     if !j.error.is_empty() { out.state = clean(j.error, 80); out.bad = true }
     put_who(mut out.facts, a, j.agent, j.client, j.machine, j.project)
     put_cores(mut out.facts, a, j.cpus, j.cpu, j.machine)
@@ -223,7 +224,7 @@ priv fn machine_low(mut out: Low, a: App, m: Machine, s: Snapshot) {
     out.id = m.name.clone()
     out.title = name_of(m, 32)
     let bad = ailment(l, m, s, a.zone_s)
-    out.state = if bad.is_empty() { l.role(role_of(m)) } else { "${l.role(role_of(m))}, $bad" }
+    out.state = if bad.is_empty() { role_word(l, m) } else { "${l.role(role_of(m))}, $bad" }
     out.bad = !bad.is_empty()
     let old = !knows_load(m)
     let lost = m.state == "offline"

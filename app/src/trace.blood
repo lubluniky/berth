@@ -356,10 +356,13 @@ fn role_of(m: Machine) -> Role {
     if is_spare(m) { .Spare } else { .Server }
 }
 
+/// The word beside the name of a machine that is well.
+fn role_word(l: Lang, m: Machine) -> str { if m.state == "offline" && is_connecting(m) { l.connecting() } else { l.role(role_of(m)) } }
+
 /// What is wrong with a machine, in a word or two.
 fn ailment(l: Lang, m: Machine, s: Snapshot, zone_s: i64) -> str {
     match m.state {
-        "offline" => if group_of(m) == Group.Macs { if m.error_code == "silent" { silent_words(l, m, s, zone_s) } else { "" } } else if m.error_code == "denied" { l.no_access() } else { l.no_link() }
+        "offline" => if group_of(m) == Group.Macs { if m.error_code == "silent" { silent_words(l, m, s, zone_s) } else { "" } } else if is_connecting(m) { "" } else if m.error_code == "denied" { l.no_access() } else { l.no_link() }
         "draining" => ""
         "pressured" => l.overloaded()
         _ => if is_quiet(m, s) { l.silent_for(l.span(s.time_ms - m.last_seen_ms)) } else { "" }
@@ -402,7 +405,7 @@ priv fn block_of(m: Machine, a: App, s: Snapshot, mut tasks: Vec<Task>) -> Block
     if !known { facts.push(Fact { label: "", text: "", rest: l.cores_unrecorded() }) }
     let n = if !known { 0u64 } else if m.cpu_total > 0.0 && m.cpu_total < 512.0 { (m.cpu_total + 0.5).to_u64() } else { 0u64 }
     Block {
-        id: m.name.clone(), name: name_of(m, 24), role: l.role(role_of(m)), trouble: ailment(l, m, s, a.zone_s), cores: n, strays
+        id: m.name.clone(), name: name_of(m, 24), role: role_word(l, m), trouble: ailment(l, m, s, a.zone_s), cores: n, strays
         facts: move facts, boot_ms: m.boot_ms, tasks: move mine
     }
 }
@@ -412,7 +415,7 @@ priv fn strip_of(l: Lang, m: Machine, s: Snapshot, tasks: Vec<Task>, zone_s: i64
     for i in 0..tasks.len() { if tasks[i].machine == m.name { mine.push(i) } }
     let old = !knows_load(m)
     Strip {
-        id: m.name.clone(), name: name_of(m, 24), role: l.role(role_of(m)), trouble: ailment(l, m, s, zone_s)
+        id: m.name.clone(), name: name_of(m, 24), role: role_word(l, m), trouble: ailment(l, m, s, zone_s)
         cpu: Fact { label: "", text: if old { "?" } else { l.tenth(m.cpu_used) }, rest: l.out_of(l.num(m.cpu_total)) }
         mem: Fact { label: "", text: if old { "?" } else { l.tenth(m.mem_used_mb / 1024.0) }, rest: l.of_gb(whole_gb(m.mem_total_mb)) }
         boot_ms: m.boot_ms, tasks: move mine

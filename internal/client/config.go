@@ -47,6 +47,7 @@ type Config struct {
 
 	pauses      pauses
 	answerLimit time.Duration
+	firstLimit  time.Duration
 	path        string // the file it was read from, if there was one
 }
 
