@@ -169,7 +169,9 @@ priv fn draw_chip(t: Lang, p: Pen, c: Chip, k: Ink, mut v: ui.View<Msg>) {
     p.text(mut v, c.disk, e, dy - 5.0, 9.5, MONO, k.soft, .Right)
     p.fill(mut v, l, dy, e - l, 5.0, k.line)
     p.fill(mut v, l, dy, (e - l) * c.disk_fill.to_f32() / 1000.0, 5.0, if c.disk_fill >= 950 { k.bad } else { k.own })
-    p.text(mut v, c.over_left, r.x, r.y - 14.0, 12.0, TEXT, k.soft, .Left)
+    // The name of a Mac can be long, and the bookings on the right matter more.
+    let from = shorten(mut v, c.over_left, r.w - wide(mut v, c.over_right, 12.0, TEXT) - 12.0, 12.0, TEXT)
+    p.text(mut v, from, r.x, r.y - 14.0, 12.0, TEXT, k.soft, .Left)
     p.text(mut v, c.over_right, r.x + r.w, r.y - 14.0, 12.0, TEXT, k.soft, .Right)
 }
 
