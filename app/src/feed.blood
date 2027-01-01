@@ -15,6 +15,8 @@ pub const SAY_SILENT_MS: u64 = 10_000
 pub const STALE_AFTER: i64 = 3
 /// Garbled lines in a row after which the CLI is restarted.
 pub const GARBLED_LIMIT: u64 = 3
+/// While a CLI that has just started waits for a machine, what was heard of it so lately still counts.
+priv const STILL_TRUE_MS: i64 = 60_000
 priv const RETRY_MAX_MS: u64 = 30_000
 /// So many lost servers are remembered, and so many lost macs: names come from outside.
 pub const GONE_MAX: u64 = 30
@@ -123,6 +125,9 @@ pub fn Feed.line(mut f: Feed, bytes: [u8], now_ns: u64) -> Option<Trouble> {
 /// only the size of a machine that doesn't answer: its load reads 0, which means "not known".
 pub fn knows_load(m: Machine) -> bool { m.state != "offline" || m.cpu_used > 0.0 || m.cpu_reserved > 0.0 }
 
+/// The CLI has asked it for the first time and it may still answer in time: no trouble yet.
+pub fn is_connecting(m: Machine) -> bool { m.error_code == "connecting" }
+
 /// Puts back what an earlier snapshot knew about the lost machines of `snap`: the CLI forgets it
 /// when it is started again, and the app starts it again for every action.
 priv fn recall(mut snap: Snapshot, old: Snapshot) {
@@ -135,7 +140,9 @@ priv fn recall(mut snap: Snapshot, old: Snapshot) {
             let label = snap.machines[i].label.clone()
             snap.machines[i] = was.clone()
             snap.machines[i].label = label
-            snap.machines[i].state = "offline"
+            // A new CLI has to log in again, and that takes seconds. It is no news about the machine.
+            let holds = code == "connecting" && was.state != "offline" && snap.time_ms - was.last_seen_ms < STILL_TRUE_MS
+            if !holds { snap.machines[i].state = "offline" }
             snap.machines[i].error_code = code
             if seen > was.last_seen_ms { snap.machines[i].last_seen_ms = seen }
             for j in old.jobs {

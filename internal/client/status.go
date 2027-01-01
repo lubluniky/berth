@@ -40,7 +40,7 @@ func newView(cfg *Config) *view {
 	}
 	for _, s := range cfg.Servers {
 		m := old[s.Name] // what it was like when it last answered
-		m.Name, m.Kind, m.State, m.Error, m.ErrorCode = s.Name, "server", "offline", "no answer yet", "unreachable"
+		m.Name, m.Kind, m.State, m.Error, m.ErrorCode = s.Name, "server", "offline", noAnswerYet, connecting
 		m.CPUUsed, m.CPUReserved, m.MemReserved, m.DiskReserved = 0, 0, 0, 0
 		nothingFree(&m)
 		v.seen[s.Name] = m
@@ -85,9 +85,12 @@ func (v *view) remember() {
 }
 
 // answerTimeout is how long a server may take before it counts as offline. A new login to a
-// busy server far away takes 2 to 5 seconds, and sometimes more. Only the first picture of
-// Watch waits less: a server that is down must not hold it up.
+// busy server far away takes 2 to 5 seconds, and sometimes more.
 func (cfg *Config) answerTimeout() time.Duration { return cmp.Or(cfg.answerLimit, 10*time.Second) }
+
+// firstPicture is how long the first picture of Watch waits for the servers: one that is down
+// must not hold it up. The question goes on, and until it ends the server is "connecting".
+func (cfg *Config) firstPicture() time.Duration { return cmp.Or(cfg.firstLimit, 5*time.Second) }
 
 func (v *view) poll(ctx context.Context, c *Conn, timeout time.Duration) {
 	t := time.Now()
@@ -265,13 +268,22 @@ func Watch(ctx context.Context, cfg *Config, w io.Writer, interval time.Duration
 	var self api.Machine
 	var online map[string]bool
 	var first sync.WaitGroup
+	late := make(chan struct{}, 1) // a server has answered, or failed to, after the first picture
 	for _, s := range cfg.Servers {
 		first.Add(1)
 		go func() {
 			c := Dial(s, cfg.Client)
 			defer c.Close()
-			v.poll(ctx, c, 5*time.Second)
-			first.Done()
+			wait := time.AfterFunc(cfg.firstPicture(), first.Done)
+			v.poll(ctx, c, cfg.answerTimeout())
+			if wait.Stop() {
+				first.Done()
+			} else {
+				select {
+				case late <- struct{}{}:
+				default: // one picture is enough for all of them
+				}
+			}
 			var reported time.Time
 			for {
 				if time.Since(reported) > 30*time.Second {
@@ -354,6 +366,7 @@ func Watch(ctx context.Context, cfg *Config, w io.Writer, interval time.Duration
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-late:
 		case <-t.C:
 		}
 	}

@@ -5,7 +5,7 @@ New fields may appear at any time: skip a field you do not know. When the meanin
 
 ## A snapshot of the fleet
 
-`berth status --json` prints one object. `berth status --json --watch --interval 2` prints such an object on one line (NDJSON) every N seconds, for as long as stdout is open. Close the pipe and the process ends. The first line comes within 6 seconds, even when some machines are silent.
+`berth status --json` prints one object. `berth status --json --watch --interval 2` prints such an object on one line (NDJSON) every N seconds, for as long as stdout is open. Close the pipe and the process ends. The first line comes within 6 seconds, even when some machines are silent. A machine that has not answered by then is `offline` with the `error_code` `connecting`; a line with its answer, or with the reason why there is none, follows as soon as that is known.
 
 ```json
 {
@@ -19,7 +19,7 @@ New fields may appear at any time: skip a field you do not know. When the meanin
     "class": "primary",          // primary | guest (live services of its own, a low ceiling); empty for a launcher
     "state": "online",           // online | offline | draining (taken out of work) | pressured (its live services are short of room, it takes no new tasks)
     "error": "",                 // why it is offline, in one line
-    "error_code": "",            // unreachable (no link) | denied (the server does not let this Mac in) | busy (its live services are short of room) | silent (the Mac has not reported for long) | empty
+    "error_code": "",            // connecting (asked for the first time, may still answer: no trouble yet) | unreachable (no link) | denied (the server does not let this Mac in) | busy (its live services are short of room) | silent (the Mac has not reported for long) | empty
     "self": false,               // true for the machine that berth runs on
     "last_seen_ms": 1798207199000,
     "latency_ms": 38,

@@ -22,7 +22,7 @@ pub struct Machine {
     pub kind: str = "server"
     pub class: str = ""
     pub state: str = "offline"
-    /// Why it is offline or pressured: unreachable, denied, busy or silent. The English `error`
+    /// Why it is offline or pressured: connecting, unreachable, denied, busy or silent. The English `error`
     /// beside it is for the terminal, so it isn't read here.
     pub error_code: str = ""
     @std.Json(rename: "self") pub is_self: bool = false

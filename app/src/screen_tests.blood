@@ -296,6 +296,39 @@ test "a silent machine shows what it was doing" {
     assert s.low.jobs[0].time == "нет связи" && s.low.jobs[0].bad
 }
 
+test "a server that a new CLI has only just asked is no trouble" {
+    // All that such a CLI knows is the size.
+    let m = server("bear", "offline")
+    m.error_code = "connecting"
+    m.cpu_used = 0.0
+    m.cpu_reserved = 0.0
+    // Heard of ten seconds ago: nothing changes on the screen.
+    let a = app_with([server("bear", "online")], [job("bear-1")])
+    a.on(.PickMachine("bear"))
+    a.feed.accept(Snapshot { time_ms: NOW + 10_000, machines: [m.clone()] }, 20 * SEC)
+    a.tick(20 * SEC, NOW + 10_000)
+    let s = screen(a)
+    assert s.trouble is .None && !s.low.bad && s.low.state == "сервер" && words(s.figures[3]).starts_with("Идут задачи 1") && !s.low.jobs[0].bad
+    // And when it turns out to be lost, that is said.
+    m.error_code = "unreachable"
+    a.feed.accept(Snapshot { time_ms: NOW + 12_000, machines: [m.clone()] }, 22 * SEC)
+    a.tick(22 * SEC, NOW + 12_000)
+    assert alarm_of(screen(a)) == "Есть проблема: bear не отвечает" && screen(a).low.jobs[0].bad
+    // The Mac has slept for five minutes: old numbers are not shown as fresh, but it is no trouble either.
+    m.error_code = "connecting"
+    let b = app_with([server("bear", "online")], [job("bear-1")])
+    b.on(.PickMachine("bear"))
+    b.feed.accept(Snapshot { time_ms: NOW + 300_000, machines: [m.clone()] }, 20 * SEC)
+    b.tick(20 * SEC, NOW + 300_000)
+    let t = screen(b)
+    assert t.trouble is .None && !t.low.bad && t.low.state == "подключаюсь" && t.low.offer == Offer.Nothing
+    assert t.low.jobs[0].time == "подключаюсь" && !t.low.jobs[0].bad && words(t.figures[3]).starts_with("Идут задачи 0")
+    // The same with nothing to remember.
+    let c = app_with([m], [])
+    assert screen(c).trouble is .None
+    if screen(c).trace is .Some(x) { assert x.blocks[0].trouble.is_empty() && x.blocks[0].role == "подключаюсь" }
+}
+
 test "kept output is bounded in lines and in one endless line" {
     let l = Log {}
     for i in 0..2000u64 { l.feed("row $i\n") }

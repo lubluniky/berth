@@ -274,6 +274,7 @@ pub fn Lang.role(l: Lang, r: Role) -> str {
 }
 pub fn Lang.no_access(l: Lang) -> str { l.pick("no access", "нет доступа") }
 pub fn Lang.no_link(l: Lang) -> str { l.pick("no link", "нет связи") }
+pub fn Lang.connecting(l: Lang) -> str { l.pick("connecting", "подключаюсь") }
 pub fn Lang.overloaded(l: Lang) -> str { l.pick("overloaded", "перегружена") }
 pub fn Lang.gone(l: Lang) -> str { l.pick("gone", "пропала") }
 pub fn Lang.silent(l: Lang) -> str { l.pick("silent", "молчит") }

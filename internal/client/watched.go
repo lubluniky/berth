@@ -46,7 +46,11 @@ const (
 	watchRetryMax = 5 * time.Minute
 )
 
-const noAnswerYet = "no answer yet"
+// A machine that has been asked and may still answer in time is not out of reach yet.
+const (
+	noAnswerYet = "no answer yet"
+	connecting  = "connecting"
+)
 
 var sshBin = "ssh"
 
@@ -285,7 +289,7 @@ func loadSight(w Watched) sight {
 	}
 	s.Machine.Name, s.Machine.Kind = w.Name, "watched"
 	if s.Machine.State == "" || s.Fails == 0 && s.age() > watchStale {
-		s.Machine.State, s.Machine.Error, s.Machine.ErrorCode = "offline", noAnswerYet, "unreachable"
+		s.Machine.State, s.Machine.Error, s.Machine.ErrorCode = "offline", noAnswerYet, connecting
 	}
 	return s
 }

@@ -19,7 +19,7 @@ priv fn phrases(l: Lang) -> Vec<str> {
         l.does_not_start(), l.exit(.Code(1)), l.exit(.Signal(9)), l.exit(.Unknown), l.stale_title(), l.stale_text("1"), l.trying(), l.next_try(3), l.repeating()
         l.first_wait(), l.first_wait_note(), l.no_answer_for("1"), l.run_by_hand(), l.no_data()
         l.from("a"), l.from_itself(""), l.from_itself("a"), l.on("a")
-        l.no_access(), l.no_link(), l.overloaded(), l.gone(), l.silent(), l.silent_since("1"), l.silent_for("1")
+        l.no_access(), l.no_link(), l.connecting(), l.overloaded(), l.gone(), l.silent(), l.silent_since("1"), l.silent_for("1")
         l.side_load(), l.side_memory(), l.side_disk(), l.side_ping(), l.side_booked(), l.side_free(), l.cores_unrecorded(), l.reboot(), l.core(1), l.cores_unknown(), l.load_unrecorded(), l.system(), l.no_record()
         l.error(), l.holds(), l.starting()
         l.list_now(), l.list_now_empty(), l.list_queue(), l.list_queue_empty(), l.list_past(), l.list_past_empty(), l.no_jobs_here(), l.holds_place(), l.waits(""), l.waits("1")

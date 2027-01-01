@@ -39,7 +39,7 @@ type Machine struct {
 	Class        string  `json:"class"`
 	State        string  `json:"state"`
 	Error        string  `json:"error"`
-	ErrorCode    string  `json:"error_code"` // unreachable, denied, busy, silent or empty
+	ErrorCode    string  `json:"error_code"` // connecting, unreachable, denied, busy, silent or empty
 	Self         bool    `json:"self"`
 	LastSeenMS   int64   `json:"last_seen_ms"`
 	LatencyMS    int64   `json:"latency_ms"`

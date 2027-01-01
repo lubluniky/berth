@@ -98,7 +98,7 @@ fn complaint(l: Lang, m: Machine, s: Snapshot, zone_s: i64) -> str {
     let name = name_of(m, 24)
     // A mac that sleeps is no trouble. One that is up and says nothing is.
     if group_of(m) == Group.Macs && m.state == "offline" { return if m.error_code == "silent" { l.is_silent(name, silent_words(l, m, s, zone_s)) } else { "" } }
-    if (is_server(m) || is_watched(m)) && m.state == "offline" { return if m.error_code == "denied" { l.refuses(name) } else { l.no_answer(name) } }
+    if (is_server(m) || is_watched(m)) && m.state == "offline" { return if is_connecting(m) { "" } else if m.error_code == "denied" { l.refuses(name) } else { l.no_answer(name) } }
     if m.state == "pressured" { return l.is_overloaded(name) }
     if m.state != "offline" && share(m.disk_used_gb, m.disk_total_gb) >= 950 { return l.disk_ends(name) }
     if m.state != "offline" && share(m.mem_used_mb, m.mem_total_mb) >= 970 { return l.memory_ends(name) }
@@ -128,7 +128,7 @@ fn last_words_of(l: Lang, m: Machine, s: Snapshot) -> str {
 fn is_quiet(m: Machine, s: Snapshot) -> bool {
     // Macs report seldom, and the one `berth` runs on can't be silent.
     let patience = if is_watched(m) { WATCH_QUIET_MS } else if is_server(m) { s.interval_ms * STALE_AFTER + 1000 } else { MAC_QUIET_MS }
-    m.state != "offline" && !m.is_self && m.last_seen_ms > 0 && s.time_ms - m.last_seen_ms > patience
+    m.state != "offline" && !is_connecting(m) && !m.is_self && m.last_seen_ms > 0 && s.time_ms - m.last_seen_ms > patience
 }
 
 /// A command as one safe line, without the way to its program.
@@ -158,6 +158,12 @@ fn awaited(q: Waiting) -> str { if q.machines is .Some(ms) { if ms.len() == 1 { 
 fn lost_since(j: Job, s: Snapshot) -> Option<i64> {
     for m in s.machines { if m.name == j.machine && m.state == "offline" { return .Some(m.last_seen_ms) } }
     .None
+}
+
+/// Whether the machine of `j` is silent only because it has just been asked.
+fn is_awaited(j: Job, s: Snapshot) -> bool {
+    for m in s.machines { if m.name == j.machine { return is_connecting(m) } }
+    false
 }
 
 /// The time up to which something is known about `j`.

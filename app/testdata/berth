@@ -20,6 +20,7 @@ a test can change its mind while the app runs), else by BERTH_FAKE_MODE:
   macs      only the two macs
   problems  one server is lost, one is overloaded, tasks wait for long
   denied    a server doesn't let this mac in, and the CLI has just started: it knows sizes only
+  joining   the CLI has just started and a server hasn't answered yet: it knows sizes only
   lost      a machine leaves the answer after the third snapshot
   slow      the first line comes after 5 seconds
   late      the first line comes after 15 seconds
@@ -367,6 +368,9 @@ def snapshot(m, n, interval):
         machines[1].update(state="offline", error="permission denied (publickey)", error_code="denied",
                            last_seen_ms=now - 4_000_000, cpu_used=0)
         jobs = [j for j in jobs if j["machine"] != "otter"]
+    if m == "joining":
+        machines[0].update(state="offline", error="no answer yet", error_code="connecting", last_seen_ms=now - 260_000, cpu_used=0)
+        jobs, queue = [j for j in jobs if j["machine"] != "bear"], []
     if m == "lost" and n >= 3:
         machines = [x for x in machines if x["name"] != "otter"]
         jobs = [j for j in jobs if j["machine"] != "otter"]
